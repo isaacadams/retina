@@ -2,6 +2,10 @@
 
 A browser CLI for agents written in Blood. Turn a page into a compact list of controls, act on a reference, and capture the result. Retina talks directly to Chromium over the Chrome DevTools Protocol (CDP).
 
+[![Watch the Retina demo](docs/demo.gif)](https://raw.githubusercontent.com/isaacadams/retina/main/docs/demo.mp4)
+
+[Watch with sound · 18 seconds · 1080p](https://raw.githubusercontent.com/isaacadams/retina/main/docs/demo.mp4) · [Run the browser demo](examples/marrow/)
+
 ## Try it on Linux
 
 Build with Blood 0.0.22 and Clang 19. The first build fetches the pinned Blood HTTP package. The executable needs a running Chromium browser. It uses no ChromeDriver, curl or Node runtime.
