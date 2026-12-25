@@ -38,7 +38,7 @@ Serve the checkout fixture in another terminal with `python3 -m http.server 8000
 
 Use `--session NAME` for a separate profile, `--cdp PORT` to attach to a dedicated browser on loopback, or `--headed` on launch. For the original explicit-tab workflow, set `RETINA_PORT`, run `RETINA_SESSION=$(./retina start)` and export `RETINA_SESSION`. That environment variable pins a tab, so unset it for tab switching. Closing a managed session closes the browser. Closing an attached tab closes that tab.
 
-[Architecture and opportunities for Blood](ARCHITECTURE.md) · [Retina 0.4 AI benchmarks](benchmarks/OBSERVATIONS.md) · [Earlier comparison](benchmarks/README.md)
+[Architecture and opportunities for Blood](ARCHITECTURE.md) · [Adaptive context benchmarks](benchmarks/ADAPTIVE.md) · [Retina 0.4 AI benchmarks](benchmarks/OBSERVATIONS.md) · [Earlier comparison](benchmarks/README.md)
 
 ## Adaptive context
 

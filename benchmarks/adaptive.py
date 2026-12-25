@@ -144,7 +144,16 @@ def view(run, arm, previous, goal, legacy):
     return text, meta
 
 
-def attempt(run, arm, case, idx, url, dry, legacy):
+def step_goal(goal, step, count):
+    # Diagnostic only. These fixture instructions have one clause per action.
+    # Use the literal clause, with no page, labels or answer key as inputs.
+    parts = re.split(r"\. |, then ", goal)
+    if len(parts) != count:
+        raise ValueError("expected one clause per step")
+    return parts[step]
+
+
+def attempt(run, arm, case, idx, url, dry, legacy, split=False):
     name, goal, steps, expected = case
     turns, calls, error = [], [], None
     revision = None
@@ -158,9 +167,10 @@ def attempt(run, arm, case, idx, url, dry, legacy):
     try:
         timed("open", url+f"case/{idx}")
         for step, labels in enumerate(steps):
-            text, meta = view(timed,arm,revision,goal,legacy)
+            hint = step_goal(goal, step, len(steps)) if split else goal
+            text, meta = view(timed,arm,revision,hint,legacy)
             revision = meta["revision"]
-            prompt = (f"Goal: {goal}\nStep {step+1} of {len(steps)}. Pick one button for this step.\n"
+            prompt = (f"Goal: {hint}\nStep {step+1} of {len(steps)}. Pick one button for this step.\n"
                       f"{text}\nReply only with @ followed by the displayed ref (e and digits).")
             if dry:
                 for label in labels:
@@ -182,7 +192,7 @@ def attempt(run, arm, case, idx, url, dry, legacy):
     elapsed = time.perf_counter() - start
     result = run("get","title")
     target = "/".join(map(str,expected))
-    return dict(tool=arm,task=idx,name=name,legacy=legacy,dry=dry,turns=turns,calls=calls,result=result,
+    return dict(tool=arm,split=split,task=idx,name=name,legacy=legacy,dry=dry,turns=turns,calls=calls,result=result,
                 expected=target,error=error,success=error is None and result==target,
                 seconds=elapsed,inference_seconds=sum(t["seconds"] for t in turns),
                 tool_seconds=sum(c["seconds"] for c in calls),
@@ -225,6 +235,7 @@ def main():
     ap.add_argument("reference", nargs="?")
     ap.add_argument("--baseline")
     ap.add_argument("--report")
+    ap.add_argument("--split", action="store_true", help="use only the current goal clause for all tools")
     ap.add_argument("--legacy",action="store_true")
     ap.add_argument("--no-sandbox", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
@@ -262,7 +273,7 @@ def main():
         for idx, shift in enumerate(shifts):
             offset = shift % len(arms)
             for arm in arms[offset:]+arms[:offset]:
-                row = attempt(clients[arm],arm,cases[idx],idx,url,args.dry_run,args.legacy)
+                row = attempt(clients[arm],arm,cases[idx],idx,url,args.dry_run,args.legacy,args.split)
                 print(json.dumps(row),flush=True)
                 if args.dry_run and not row["success"]:
                     raise RuntimeError(row)
