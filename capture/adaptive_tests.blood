@@ -1,0 +1,43 @@
+namespace retina
+
+priv fn context_choice(label: str, group: str, changed: bool) -> ContextRow {
+    ContextRow { line: label.clone(), role: "button", name: label.clone(), group: group.clone(), changed, action: true, important: false }
+}
+
+test "adaptive keeps unchanged alternatives and can retarget unchanged navigation" {
+    for state in 0..3 {
+        let rows: Vec<ContextRow> = [context_choice("Guide","navigation",state == 0),
+                    context_choice("Archive","main",state != 1),
+                    context_choice("Restore","main",state == 0),
+                    context_choice("Aurora calendar","navigation",state == 0)]
+        let first = adaptive_select(rows,"Open archive",1200)
+        assert first.text == "Archive\nRestore"
+        assert first.mode == "focused" && first.kept == 2
+        let second = adaptive_select(rows,"Open CALENDAR!",1200)
+        assert second.text == "Archive\nRestore\nAurora calendar"
+    }
+}
+
+test "adaptive keeps safety and focus even outside main and expands whole groups" {
+    let rows: Vec<ContextRow> = [context_choice("Old","navigation",false),
+                context_choice("Delete","banner",false),
+                ContextRow { line: "Error", name: "", group: "navigation", role: "alert", action: false, important: true, changed: true },
+                context_choice("Approve","main",true),
+                context_choice("Reject","main",false)]
+    let tiny = adaptive_select(rows,"",1)
+    assert tiny.text == "Delete\nError\nApprove\nReject"
+    assert tiny.mode == "expanded"
+    let all = adaptive_select(rows,"",1200)
+    assert all.text == "Delete\nError\nApprove\nReject"
+}
+
+test "adaptive uses complete Unicode rows and accounts for newlines" {
+    let rows: Vec<ContextRow> = [context_choice("東京","main",true),context_choice("Äpfel","main",false)]
+    let tiny = adaptive_select(rows,"",2)
+    assert tiny.text == "東京\nÄpfel" && tiny.mode == "expanded"
+    assert adaptive_select(rows,"",8).mode == "full"
+    let nav: Vec<ContextRow> = [context_choice("Other","navigation",true), context_choice("Äpfel","navigation",true)]
+    assert adaptive_select(nav,"äpfel",5).text == "Äpfel"
+    assert adaptive_select(nav,"",99).kept == 2
+    assert adaptive_select([],"",1).kept == 0
+}

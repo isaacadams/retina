@@ -21,7 +21,9 @@ priv fn observation_read(raw: str, old: Observation, mut next: Observation) -> b
         let bytes = item.raw()?
         let index = old.lookup.get(key) ?? old.nodes.len()
         if index < old.nodes.len() && std.bytes.eq(bytes,std.bytes.of_str(old.raw[index])) {
-            next.nodes.push(old.nodes[index].clone())
+            let reused = old.nodes[index].clone()
+            reused.reused = true
+            next.nodes.push(move reused)
             next.raw.push(old.raw[index].clone())
             next.reused += 1
         } else {
@@ -41,8 +43,10 @@ priv fn observation_reply(raw: str, params: std.json.Value, mut events: Events) 
     if !valid { events.observation = Observation {} }
     let next = Observation { config: config.clone() }
     if !(observation_read(raw,events.observation,mut next) ?? false) { return "{}" }
-    let out = AxOutput { observing: true, lines: [], refs: [], elements: [], legend: [] }
-    ax_render(mut next.nodes,next.lookup,0,opts,0,0,mut out)
+    let limit = params.get("budget") ?? params
+    let budget = limit.as_u64() ?? 0
+    let out = AxOutput { observing: true, adaptive: budget != 0, lines: [], refs: [], elements: [], legend: [] }
+    ax_render(mut next.nodes,next.lookup,0,opts,0,0,"",mut out)
     next.body = std.text.join(out.lines,"\n")
     if next.body.is_empty() { next.body = if opts.interactive { "(no interactive elements)" } else { "(empty page)" } }
     if next.body.len() > 4194304 { return "{}" }
@@ -64,7 +68,8 @@ priv fn observation_reply(raw: str, params: std.json.Value, mut events: Events) 
     }
     let keep = raw.len() <= 8388608 && next.body.len() <= 1048576
     let parent: u64 = if kind == "full" { 0 } else { since }
-    let answer = "{\"kind\":\"$kind\",\"base\":$parent,\"revision\":${next.revision},\"snapshot\":${std.json.encode(text)},\"patch\":$patch,\"nodes\":${next.nodes.len()},\"reused\":${next.reused},\"cached\":$keep}"
+    let extra = if budget > 0 { context_json(out.context,field(params,"goal"),budget,next.body) } else { "" }
+    let answer = "{\"kind\":\"$kind\",\"base\":$parent,\"revision\":${next.revision},\"snapshot\":${std.json.encode(text)},\"patch\":$patch,\"nodes\":${next.nodes.len()},\"reused\":${next.reused},\"cached\":$keep$extra}"
     if keep { events.observation = move next }
     else { events.observation = Observation {} }
     answer
@@ -74,11 +79,24 @@ priv fn observe(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.
     let opts = AxOptions {}
     let since: u64 = 0
     let json = false
+    let adaptive = false
+    let goal = ""
+    let budget:u64 = 0
     let i:u64 = 1
     while i < a.len() {
         let flag = a[i]
         i += 1
         if flag == "--json" { json = true }
+        else if flag == "--adaptive" && !adaptive { adaptive = true }
+        else if flag == "--goal" && i < a.len() && goal.is_empty() {
+            if a[i].trim().is_empty() || a[i].len() > 4096 || a[i].starts_with("--") { return error("expected a goal of up to 4096 bytes") }
+            goal = a[i].clone()
+            i += 1
+        } else if flag == "--budget" && i < a.len() && budget == 0 {
+            budget = std.num.parse_u64(a[i]) ?? return error("invalid context budget")
+            if budget < 64 || budget > 65536 { return error("budget must be 64 to 65536 characters") }
+            i += 1
+        }
         else if flag == "--short" && a[0] == "snapshot" { continue }
         else if flag == "-i" || flag == "--interactive" { opts.interactive = true }
         else if flag == "-c" || flag == "--compact" { opts.compact = true }
@@ -96,19 +114,22 @@ priv fn observe(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.
             i += 1
         } else { return error("unknown or incomplete observation option") }
     }
+    if !adaptive && (budget > 0 || !goal.is_empty()) { return error("--goal and --budget require --adaptive") }
+    if adaptive && budget == 0 { budget = 1200 }
     let root = ax_root(port,id,opts)?
     if root.is_empty() { return error("observation root unavailable") }
     let obj = std.json.encode(root)
     defer { let _ = cdp(port,id,"Runtime.releaseObject","{\"objectId\":$obj}") ?? "" }
     let config = std.json.encode(std.json.encode(opts))
-    let raw = cdp(port,id,"Retina.observe","{\"objectId\":$obj,\"config\":$config,\"since\":$since}")?
+    let hint = if adaptive { ",\"goal\":${std.json.encode(goal)},\"budget\":$budget" } else { "" }
+    let raw = cdp(port,id,"Retina.observe","{\"objectId\":$obj,\"config\":$config,\"since\":$since$hint}")?
     let doc = std.json.Doc.parse(raw) ?? return error("invalid observation")
     let key = doc.root().get("revision") ?? return error("observation unavailable or too large")
     if json {
         std.sys.Stdio.write_out("{\"success\":true,\"data\":$raw,\"error\":null}\n")?
     } else {
         let kind = state_field(doc.root(),"kind")
-        let body = state_field(doc.root(),"snapshot")
+        let body = state_field(doc.root(),if adaptive { "context" } else { "snapshot" })
         std.sys.Stdio.write_out("$kind (revision ${key.encode()})\n$body\n")?
     }
     0

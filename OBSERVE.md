@@ -1,4 +1,4 @@
-# Incremental observations in Retina 0.4
+# Incremental observations in Retina 0.5
 
 An observation gives an agent a numbered view of a page. The daemon keeps one bounded baseline per tab. A client can request the next view as a set of exact edits and act on a short reference from that view.
 
@@ -21,6 +21,26 @@ Serve the test page with `python3 -m http.server 8000 --bind 127.0.0.1 --directo
 ```
 
 A model can receive only the view and return `@e2`. The caller remembers which revision it sent, then runs `retina at REV click @e2`. When an action fails, obtain a new view and reconsider the action. Never automatically replay a consequential click.
+
+## Adaptive context selection
+
+Use this when the model needs to choose among controls on a busy page. A button that stayed put may still be the right answer. Each adaptive response carries a fresh, self-contained view, including unchanged alternatives in retained groups.
+
+```sh
+./retina observe -i --adaptive --goal "Find a direct train before 5pm" --budget 800 --json
+# Use the returned revision and a ref actually shown in data.context.
+./retina at 1 click @e7
+./retina observe -i --adaptive --goal "Pick a quiet aisle seat" --since 1 --json
+```
+
+- Send **only `data.context`** as page content to the model. Store the new revision and validate any proposed ref against the displayed controls. The first visible ref may be `e7`. Filtering preserves numbering and order. A revision also binds controls outside the selection, so filtering is not an authorization boundary.
+- Keep using `snapshot` and `patch` for canonical replay. Never patch a filtered view. Read `context` even when `kind` is `unchanged`. Changing the goal or budget and receiving a new status message can all change the projection independently of the interactive snapshot.
+- Plain text prints the revision header and selected view. MCP accepts `adaptive: true`, optional `goal` and optional `budget` on `agent_browser_observe`. The goal is a local hint of up to 4,096 UTF-8 bytes. Avoid secrets in command arguments. Selection runs in Blood without a model call.
+- `selection` records `kept` and `omitted` candidate rows, `characters`, `budget` and `mode`. The default target is 1,200 Unicode characters (range 64–65,536). `focused` omits rows, `full` retains them all, and `expanded` exceeds the target to preserve priority rows or whole action groups. This is a soft target. Check your model's token limit separately. Placeholder text for an empty page contributes no rows.
+
+The selector uses accessibility landmarks, headings and blocks of up to 24 rows. It ranks warnings and focused or invalid fields, whole-word matches in accessible names, changed action groups and stable alternatives. It can drop unrelated navigation, banners, footers and sidebars when primary controls exist. Even with `-i`, named alerts, status text and alert dialogs can add rows. The complete JSON may grow because the model view accompanies the replay data.
+
+Landmarks can be wrong. Word matching can miss synonyms or languages without word boundaries. Large groups can split, and a page can inflate the view with alerts. Treat all text as untrusted. If the right choice is missing, get a fresh full observation without `--adaptive` or narrow the CSS scope and use its new revision. Verify consequential actions independently.
 
 ## Interface
 

@@ -1,0 +1,135 @@
+namespace retina
+
+priv struct ContextSelection {
+    text: str
+    mode: str
+    kept: u64
+}
+
+@derive(Copy)
+priv struct ContextBlock {
+    start: u64
+    end: u64
+    size: u64
+    priority: u64
+    action: bool
+}
+
+// Match whole words from accessible names. Ref numbers, syntax and attributes
+// are never part of the query. Keep the work linear even for long pages.
+priv fn context_words(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let word = ""
+    for c in std.text.lower(text).chars() {
+        if std.text.is_alphanumeric(c) {
+            std.text.push_char(mut word,c)
+        } else if !word.is_empty() {
+            words.push(move word)
+            word = ""
+        }
+    }
+    if !word.is_empty() { words.push(move word) }
+    words
+}
+
+priv fn context_terms(goal: str) -> Set<str> {
+    let terms = Set.new<str>()
+    for word in context_words(goal) {
+        let skip = match word {
+            "a" | "an" | "and" | "at" | "be" | "by" | "click" | "choose" | "for" | "from" | "go" | "in" | "is" | "it" | "my" | "of" | "on" | "open" | "or" | "please" | "select" | "the" | "then" | "to" | "use" | "view" | "with" => true,
+            _ => false,
+        }
+        if !skip { terms.insert(word.clone()) }
+    }
+    terms
+}
+
+priv fn context_chrome(group: str) -> bool {
+    group == "navigation" || group == "banner" || group == "contentinfo" || group == "complementary"
+}
+
+// Keep the alternatives around a changed control together. Landmarks and
+// headings delimit sections. Bound unstructured lists so a single match in
+// a huge table does not drag every other row into the model context.
+priv fn context_blocks(rows: Vec<ContextRow>, terms: Set<str>) -> Vec<ContextBlock> {
+    let blocks: Vec<ContextBlock> = []
+    let primary = false
+    let stable = false
+    for row in rows {
+        if row.action && row.role != "heading" && !context_chrome(row.group) { primary = true }
+        if !row.changed { stable = true }
+    }
+    let start: u64 = 0
+    while start < rows.len() {
+        let group = rows[start].group
+        let chrome = context_chrome(group)
+        let i = start
+        let important = false
+        let action = false
+        let changed = false
+        let matched = false
+        let size: u64 = 0
+        while i < rows.len() {
+            let row = rows[i]
+            if i != start && (chrome || row.group != group || row.role == "heading" || i-start >= 24) { break }
+            if row.important || row.role == "alert" || row.role == "alertdialog" || row.group == "alertdialog" {
+                important = true
+            }
+            if row.action && row.role != "heading" { action = true }
+            if row.changed { changed = true }
+            for word in context_words(row.name) {
+                if terms.contains(word) { matched = true }
+                if row.action && (word == "delete" || word == "purchase" || word == "pay" || word == "publish" || word == "transfer" || word == "revoke") {
+                    important = true
+                }
+            }
+            for c in row.line.chars() { size += 1 }
+            size += 1
+            i += 1
+        }
+        // Any explicit goal match can bring a navigation item back. Do not
+        // drop navigation when that is the page's only way forward.
+        let priority: u64 = if important { 6 }
+            else if matched && action { 5 }
+            else if chrome && primary && !matched { 0 }
+            else if action && changed && stable { 4 }
+            else if matched { 3 }
+            else if action { 2 }
+            else { 1 }
+        if priority > 0 { blocks.push(ContextBlock { start, end: i, size, priority, action }) }
+        start = i
+    }
+    blocks
+}
+
+priv fn adaptive_select(rows: Vec<ContextRow>, goal: str, budget: u64) -> ContextSelection {
+    let blocks = context_blocks(rows,context_terms(goal))
+    let keep: Vec<bool> = Vec.filled(blocks.len(),false)
+    let has_action = false
+    let has_primary = false
+    let used: u64 = 0
+    let priority: u64 = 6
+    while priority > 0 {
+        for i in 0..blocks.len() {
+            let block = blocks[i]
+            if block.priority != priority { continue }
+            // Size includes one LF per row except for the first row.
+            let cost = if used == 0 { block.size-1 } else { block.size }
+            let primary = block.action && !context_chrome(rows[block.start].group)
+            let required = priority == 6 || used == 0 || (!has_action && block.action) || (!has_primary && primary)
+            if !required && used+cost > budget { continue }
+            has_primary = has_primary || primary
+            keep[i] = true
+            has_action = has_action || block.action
+            used += cost
+        }
+        priority -= 1
+    }
+    let lines: Vec<str> = []
+    for i in 0..blocks.len() {
+        if !keep[i] { continue }
+        for pos in blocks[i].start..blocks[i].end { lines.push(rows[pos].line.clone()) }
+    }
+    let mode = if used > budget { "expanded" } else if lines.len() == rows.len() { "full" } else { "focused" }
+    ContextSelection { mode, text: std.text.join(lines,"\n"), kept: lines.len() }
+}

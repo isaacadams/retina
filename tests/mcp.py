@@ -35,6 +35,8 @@ try:
     assert len(by_name) == len(tools)
     assert by_name["agent_browser_fill"]["inputSchema"]["required"] == ["selector", "text"]
     for name, arguments in [
+        ("observe", {"adaptive": True, "budget": 63}),
+        ("observe", {"goal": "Test"}),
         ("observe", {"since": 0}),
         ("at", {"revision": 1, "action": "eval", "selector": "@e1"}),
         ("at", {"revision": 1, "action": "click", "selector": "button"}),
@@ -62,6 +64,8 @@ try:
         update = invoke("observe", interactive=True, since=view["revision"])["structuredContent"]["response"]["data"]
         assert update["revision"] != view["revision"]
         assert invoke("at", revision=view["revision"], action="click", selector="@e1")["isError"]
+        adaptive = invoke("observe", interactive=True, adaptive=True, goal="Test", budget=256)["structuredContent"]["response"]["data"]
+        assert "Test" in adaptive["context"] and adaptive["selection"]["budget"] == 256
     print(f"MCP initialization, {len(tools)} schemas, validation and ping passed")
 finally:
     p.stdin.close()

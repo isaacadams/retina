@@ -4,6 +4,10 @@ Source audit of [agent-browser 0.45.1][upstream], commit `d0f06133e8e30f699c6ac7
 
 **Build a Blood library that turns a changing page into a small, verifiable update for the agent.** The first useful product would answer “What changed after my last action, what can I do now, and did the action work?” A second project could specialize in repeated tasks where a successful plan can be safely reused. Both attack the number of model tokens or turns. Replacing Rust’s JSON parser alone can only save time spent parsing.
 
+## Implementation update
+
+Retina 0.5 layers [adaptive context selection](OBSERVE.md#adaptive-context-selection) over the revision-bound observation engine. During AX traversal, [snapshot.blood](capture/snapshot.blood) records each candidate row's landmark, action state and whether its rendering could be reused. [adaptive.blood](capture/adaptive.blood) groups rows, ranks those groups and emits retained rows in their original order. The model sees a fresh view even when the client receives a patch. Chromium still computes the accessibility tree on each observation. Savings depend on sending only the selected text to the model.
+
 ## What actually runs
 
 ```text

@@ -1,0 +1,33 @@
+namespace retina
+
+// Derived during accessibility traversal. Page text never supplies a selector
+// or a revision. The policy can only retain or omit complete rendered rows.
+priv struct ContextRow {
+    line: str
+    role: str
+    name: str
+    group: str
+    changed: bool
+    action: bool
+    important: bool
+}
+
+priv fn context_group(role:str, parent:str) -> str {
+    match role {
+        "main" | "navigation" | "banner" | "contentinfo" | "complementary" | "dialog" | "alertdialog" | "alert" | "status" => role.clone(),
+        _ => parent.clone(),
+    }
+}
+
+priv fn context_warning(group:str) -> bool {
+    group == "alert" || group == "alertdialog" || group == "status"
+}
+
+priv fn context_json(rows:Vec<ContextRow>, goal:str, budget:u64, fallback:str) -> str {
+    let result = adaptive_select(rows,goal,budget)
+    let text = if result.text.is_empty() { fallback.clone() } else { result.text.clone() }
+    let omitted = rows.len() - std.num.min(result.kept,rows.len())
+    let length:u64 = 0
+    for c in text.chars() { length += 1 }
+    ",\"context\":${std.json.encode(text)},\"selection\":{\"mode\":${std.json.encode(result.mode)},\"kept\":${result.kept},\"omitted\":$omitted,\"budget\":$budget,\"characters\":$length}"
+}
