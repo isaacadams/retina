@@ -17,6 +17,30 @@ The reference is the [0.45.1 CLI](https://www.npmjs.com/package/agent-browser/v/
 | Agent use | Batch argv and stdin, JSON results, 31 MCP tools | Exact JSON and error schemas, MCP tool breadth, policy enforcement, confirmation, chat and multi-session dashboard |
 | Ecosystem | Build from source | Installers, plugin and skill management, flows, WebMCP and Poppy |
 
+## Work to prioritize
+
+1. **Prevent unintended actions and false successes.** Retire stale references, preserve stdin through JSON mode, honor deadlines and reject unsupported options before changing the browser. See the [engineering review](AUDIT.md) for reproductions.
+2. **Protect unattended sessions.** Add explicit origin limits, action confirmation and output boundaries. Require safe handling of state and headers across origins. Test interrupted close, failed restores, concurrent clients and browser restarts.
+3. **Verify the client contract.** Run the same fixtures through both CLIs. Compare status, structured result types, errors, selected tab, resulting DOM and output files. Include unknown flags, literal operands, disabled controls, redirects, multiple frames and stale refs. The current AI runs exercise only a small subset.
+4. **Extend coverage by environment.** Certify each additional engine, operating system and provider separately. Record unavailable platforms as unverified. A Linux Chromium pass cannot establish mobile, hosted or cross-browser compatibility.
+
+## Differences that affect migration
+
+| Upstream behavior or option | Retina 0.2.0 |
+|---|---|
+| `open` without a URL | Requires a URL. Use `open about:blank` to stage settings. |
+| Stable references across session snapshots | Reuses short numbers. Discard every old ref after a snapshot. |
+| `--json eval --stdin` | Loses stdin in the wrapper. Do not rely on its success flag. |
+| Session names with underscores or Unicode letters | ASCII letters, digits and hyphens only, up to 128 bytes. |
+| `--restore`, restore checks and autosave policy | Explicit named state files and persistent local profiles only. |
+| `--allowed-domains`, action policy, `confirm`, `deny`, `--content-boundaries`, `--max-output` | No equivalent enforced policy. Enforce restrictions in the host before granting browser access. |
+| `--auto-connect`, remote CDP or WebDriver endpoints | Loopback HTTP port only. Auto-connect defaults to 9222 without discovery. |
+| `dashboard` and bidirectional streaming | One read-only viewer on loopback. No dashboard session manager or remote input. |
+| `install`, `upgrade`, `doctor`, `profiles` | No equivalent setup commands. Supply a Chromium executable. |
+| `a11y`, `react`, `auth`, `chat`, `plugin`, `skills`, `flow`, `webmcp`, `poppy` | Missing as command families. AX snapshots and MCP stdio do not cover these protocols. |
+
+This is a prioritized inventory based on the pinned CLI help, code inspection and selected live comparisons. It is not an exhaustive flag-by-flag conformance result.
+
 ## Verification
 
 Run `python3 tests/integration.py` after a release build. The fixtures require Chromium, Python 3, Bash and `file`. The tests create disposable profiles and use loopback servers. The CI-only switch `TEST_NO_SANDBOX=1` is for isolated runners with trusted fixtures. Keep sandboxing enabled on personal machines.

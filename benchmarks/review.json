@@ -1,0 +1,208 @@
+{
+  "profile": {
+    "0": {
+      "title": {
+        "median_ms": 4.961,
+        "samples_ms": [
+          10.361,
+          6.913,
+          8.42,
+          6.695,
+          4.069,
+          4.473,
+          4.961,
+          4.206,
+          3.113,
+          5.056,
+          3.54
+        ]
+      },
+      "json_title": {
+        "median_ms": 7.672,
+        "samples_ms": [
+          12.12,
+          7.372,
+          9.172,
+          7.672,
+          7.469,
+          8.853,
+          10.566,
+          7.502,
+          5.149,
+          10.685,
+          5.36
+        ]
+      },
+      "snapshot": {
+        "median_ms": 11.234,
+        "samples_ms": [
+          11.128,
+          14.641,
+          17.167,
+          16.268,
+          8.751,
+          11.234,
+          14.408,
+          7.784,
+          8.031,
+          6.934,
+          24.481
+        ]
+      }
+    },
+    "500": {
+      "title": {
+        "median_ms": 3.489,
+        "samples_ms": [
+          3.067,
+          3.766,
+          3.631,
+          3.974,
+          3.232,
+          7.444,
+          3.159,
+          2.837,
+          3.489,
+          2.986,
+          4.525
+        ]
+      },
+      "json_title": {
+        "median_ms": 5.448,
+        "samples_ms": [
+          5.171,
+          6.352,
+          5.474,
+          5.1,
+          5.214,
+          6.236,
+          5.24,
+          5.448,
+          5.643,
+          4.99,
+          5.556
+        ]
+      },
+      "snapshot": {
+        "median_ms": 50.705,
+        "samples_ms": [
+          64.418,
+          62.8,
+          57.803,
+          54.023,
+          50.705,
+          48.369,
+          60.746,
+          49.298,
+          50.562,
+          49.789,
+          49.11
+        ]
+      }
+    },
+    "2000": {
+      "title": {
+        "median_ms": 3.475,
+        "samples_ms": [
+          3.134,
+          3.475,
+          3.179,
+          9.083,
+          4.915,
+          7.021,
+          3.83,
+          3.112,
+          4.329,
+          3.165,
+          3.111
+        ]
+      },
+      "json_title": {
+        "median_ms": 6.254,
+        "samples_ms": [
+          5.177,
+          6.254,
+          5.279,
+          11.918,
+          14.3,
+          5.513,
+          5.089,
+          7.552,
+          10.28,
+          7.998,
+          4.999
+        ]
+      },
+      "snapshot": {
+        "median_ms": 192.293,
+        "samples_ms": [
+          182.193,
+          201.123,
+          166.326,
+          198.464,
+          161.582,
+          178.237,
+          190.65,
+          204.987,
+          208.546,
+          193.345,
+          192.293
+        ]
+      }
+    }
+  },
+  "snapshot_before": {
+    "status": 0,
+    "output": "- button \"Save\" [ref=e1]",
+    "error": "",
+    "ms": 8.984
+  },
+  "snapshot_after": {
+    "status": 0,
+    "output": "- button \"Cancel\" [ref=e1]\n- button \"Save\" [ref=e2]",
+    "error": "",
+    "ms": 7.576
+  },
+  "old_reference_target": {
+    "status": 0,
+    "output": "Cancel",
+    "error": "",
+    "ms": 4.046
+  },
+  "invalid_readiness": {
+    "status": 0,
+    "output": "\u2713 \n  about:blank",
+    "error": "",
+    "ms": 41.851
+  },
+  "late_condition": {
+    "status": 0,
+    "output": "",
+    "error": "",
+    "ms": 306.868
+  },
+  "plain_stdin": {
+    "status": 0,
+    "output": "42",
+    "error": "",
+    "ms": 5.521
+  },
+  "json_stdin": {
+    "status": 0,
+    "output": "{\"data\":{\"result\":\"undefined\"},\"success\":true,\"error\":null}",
+    "error": "",
+    "ms": 7.238
+  },
+  "ignored_session_subcommand": {
+    "status": 0,
+    "output": "default",
+    "error": "",
+    "ms": 2.232
+  },
+  "ignored_tab_argument": {
+    "status": 0,
+    "output": "\u2192 [0] about:blank - about:blank",
+    "error": "",
+    "ms": 4.284
+  }
+}

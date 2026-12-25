@@ -8,7 +8,7 @@ A browser CLI for agents written in Blood. Turn a page into a compact list of co
 
 ## Try it on Linux
 
-Retina 0.2.0 is a **partial alternative to agent-browser**. [See the compatibility matrix](PARITY.md). The CLI, CDP transport, background session process and MCP server are Blood. Chromium runs DOM expressions sent over CDP. No Node, Python, ChromeDriver or curl is required to operate the CLI. The tests and measurement harness use Python.
+Retina 0.2.0 is a **partial alternative to agent-browser**. [Compatibility matrix](PARITY.md) · [Engineering review and known issues](AUDIT.md). The CLI, CDP transport, background session process and MCP server are Blood. Chromium runs DOM expressions sent over CDP. No Node, Python, ChromeDriver or curl is required to operate the CLI. The tests and measurement harness use Python.
 
 Build with Blood 0.0.22 and Clang 19. Install Chromium on your PATH or set `RETINA_EXECUTABLE_PATH` to your Chrome executable.
 
