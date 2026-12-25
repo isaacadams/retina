@@ -1,0 +1,115 @@
+namespace retina
+
+// One bounded baseline per daemon. Compare the complete CDP node bytes, so
+// omitted events or labels derived outside a scoped subtree cannot hide edits.
+priv struct Observation {
+    revision: u64 = 0
+    config: str = ""
+    body: str = ""
+    nodes: Vec<AxNode> = []
+    raw: Vec<str> = []
+    lookup: Map<str,u64> = Map.new<str,u64>()
+    reused: u64 = 0
+}
+
+priv fn observation_read(raw: str, old: Observation, mut next: Observation) -> bool fails { std.json.Bad } {
+    let items = std.json.Cursor.new(raw).field("result")?.field("nodes")?
+    while items.next_elem()? is .Some(item) {
+        let key = item.str_or("nodeId","")?
+        if key.is_empty() || (try next.lookup.get(key)) is .Ok(_) || next.nodes.len() >= 50000 { return false }
+        next.lookup.insert(key.clone(),next.nodes.len())
+        let bytes = item.raw()?
+        let index = old.lookup.get(key) ?? old.nodes.len()
+        if index < old.nodes.len() && std.bytes.eq(bytes,std.bytes.of_str(old.raw[index])) {
+            next.nodes.push(old.nodes[index].clone())
+            next.raw.push(old.raw[index].clone())
+            next.reused += 1
+        } else {
+            next.nodes.push(ax_parse(item)?)
+            next.raw.push(std.text.from_utf8_lossy(bytes))
+        }
+    }
+    !next.nodes.is_empty()
+}
+
+priv fn observation_reply(raw: str, params: std.json.Value, mut events: Events) -> str {
+    let config = field(params,"config")
+    let opts = std.json.decode<AxOptions>(config) ?? return "{}"
+    let base = params.get("since") ?? return "{}"
+    let since = base.as_u64() ?? return "{}"
+    let valid = since > 0 && since == events.observation.revision && since == active_alias_revision(events.refs) && events.observation.config == config
+    if !valid { events.observation = Observation {} }
+    let next = Observation { config: config.clone() }
+    if !(observation_read(raw,events.observation,mut next) ?? false) { return "{}" }
+    let out = AxOutput { observing: true, lines: [], refs: [], elements: [], legend: [] }
+    ax_render(mut next.nodes,next.lookup,0,opts,0,0,mut out)
+    next.body = std.text.join(out.lines,"\n")
+    if next.body.is_empty() { next.body = if opts.interactive { "(no interactive elements)" } else { "(empty page)" } }
+    if next.body.len() > 4194304 { return "{}" }
+    next.revision = register_aliases(mut events.refs,events.context,move out.bindings)
+    if next.revision == 0 { return "{}" }
+    let kind = "full"
+    let patch = "[]"
+    let text = next.body.clone()
+    if valid && next.body == events.observation.body {
+        kind = "unchanged"
+        text = ""
+    } else if valid && next.body.len() + events.observation.body.len() <= 2097152 {
+        let diff = observation_changes(events.observation.body,next.body)
+        if diff.text.len() < next.body.len() && diff.patch.len() < 4194304 {
+            kind = "delta"
+            text = diff.text.clone()
+            patch = diff.patch.clone()
+        }
+    }
+    let keep = raw.len() <= 8388608 && next.body.len() <= 1048576
+    let parent: u64 = if kind == "full" { 0 } else { since }
+    let answer = "{\"kind\":\"$kind\",\"base\":$parent,\"revision\":${next.revision},\"snapshot\":${std.json.encode(text)},\"patch\":$patch,\"nodes\":${next.nodes.len()},\"reused\":${next.reused},\"cached\":$keep}"
+    if keep { events.observation = move next }
+    else { events.observation = Observation {} }
+    answer
+}
+
+priv fn observe(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let opts = AxOptions {}
+    let since: u64 = 0
+    let json = false
+    let i:u64 = 1
+    while i < a.len() {
+        let flag = a[i]
+        i += 1
+        if flag == "--json" { json = true }
+        else if flag == "--short" && a[0] == "snapshot" { continue }
+        else if flag == "-i" || flag == "--interactive" { opts.interactive = true }
+        else if flag == "-c" || flag == "--compact" { opts.compact = true }
+        else if flag == "-u" || flag == "--urls" { opts.urls = true }
+        else if i < a.len() && (flag == "-s" || flag == "--selector") {
+            if a[i].is_empty() || !opts.selector.is_empty() || is_ref(a[i]) { return error("expected one CSS selector") }
+            opts.selector = a[i].clone()
+            i += 1
+        } else if i < a.len() && (flag == "-d" || flag == "--depth") {
+            opts.depth = std.num.parse_u64(a[i]) ?? return error("expected depth")
+            i += 1
+        } else if i < a.len() && flag == "--since" && since == 0 {
+            since = std.num.parse_u64(a[i]) ?? return error("invalid revision")
+            if since == 0 { return error("expected positive revision") }
+            i += 1
+        } else { return error("unknown or incomplete observation option") }
+    }
+    let root = ax_root(port,id,opts)?
+    if root.is_empty() { return error("observation root unavailable") }
+    let obj = std.json.encode(root)
+    defer { let _ = cdp(port,id,"Runtime.releaseObject","{\"objectId\":$obj}") ?? "" }
+    let config = std.json.encode(std.json.encode(opts))
+    let raw = cdp(port,id,"Retina.observe","{\"objectId\":$obj,\"config\":$config,\"since\":$since}")?
+    let doc = std.json.Doc.parse(raw) ?? return error("invalid observation")
+    let key = doc.root().get("revision") ?? return error("observation unavailable or too large")
+    if json {
+        std.sys.Stdio.write_out("{\"success\":true,\"data\":$raw,\"error\":null}\n")?
+    } else {
+        let kind = state_field(doc.root(),"kind")
+        let body = state_field(doc.root(),"snapshot")
+        std.sys.Stdio.write_out("$kind (revision ${key.encode()})\n$body\n")?
+    }
+    0
+}

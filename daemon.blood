@@ -58,6 +58,7 @@ priv fn wire(fd: std.os.Fd, data: str) needs { std.sys.Net, std.sys.Random } fai
 
 priv struct Events {
     headers: str = ""
+    observation: Observation = Observation {}
     refs: RefStore = RefStore {}
     idle: Idle = Idle {}
     trace_bytes: u64 = 0
@@ -127,6 +128,10 @@ priv fn event(fd: std.os.Fd, mut events: Events, raw: str) needs { std.sys.Clock
     let m = field(v,"method")
     har_event(mut events.har,m,p)
     idle_event(mut events.idle,m,p)
+    if m == "Page.frameNavigated" || m == "Page.frameDetached" || m == "Runtime.executionContextsCleared" || m == "Page.navigatedWithinDocument" {
+        retire_aliases(mut events.refs)
+        events.observation = Observation {}
+    }
     if m == "Page.frameNavigated" {
         let frame = p.get("frame") ?? return
         if field(frame,"parentId").is_empty() {
@@ -204,6 +209,8 @@ priv fn local_cmd(m: str, params: std.json.Value, mut events: Events) -> str {
     if m.starts_with("Retina.har") { return har_local(mut events.har,m,params) }
     if m == "Retina.frame" {
         let key = params.get("contextId") ?? return "{}"
+        retire_aliases(mut events.refs)
+        events.observation = Observation {}
         events.context = key.as_u64() ?? return "{}"
         return ok
     }
@@ -253,17 +260,24 @@ priv fn handle(fd: std.os.Fd, client: std.os.Fd, mut rx: std.bytes.Bytes, mut ms
         return true
     }
     if m == "Retina.record" { let reply = recorder_local(mut events.recorder,params); std.sys.Net.send(client,"$reply\n")?; return true }
+    let observing = m == "Retina.observe"
+    if observing { m = "Accessibility.queryAXTree" }
     if m.starts_with("Retina.") {
         let answer = local_cmd(m,params,mut events)
         std.sys.Net.send(client,"$answer\n")?
         return true
     }
     if m == "Tracing.start" { events.tracing = true; events.trace = []; events.dropped = 0; events.trace_bytes = 0 }
-    if m == "Page.navigate" || m == "Page.reload" || m == "Page.navigateToHistoryEntry" { events.context = 0 }
+    if m == "Page.navigate" || m == "Page.reload" || m == "Page.navigateToHistoryEntry" {
+        retire_aliases(mut events.refs)
+        events.observation = Observation {}
+        events.context = 0
+    }
     // A dialog can pause the previous command until after the next command.
     // A distinct ID prevents a late response from satisfying the wrong caller.
     events.serial += 1
     let obj = params.encode()
+    if observing { obj = "{\"objectId\":${std.json.encode(field(params,"objectId"))}}" }
     if !obj.starts_with("{") { return true }
     let budget: u64 = 16000
     if m == "Runtime.evaluate" {
@@ -284,6 +298,11 @@ priv fn handle(fd: std.os.Fd, client: std.os.Fd, mut rx: std.bytes.Bytes, mut ms
         let root = doc.root()
         if root.get("id") is .Some(reply_id) {
             if reply_id.encode() != "${events.serial}" { continue }
+            if observing {
+                let result = observation_reply(raw,params,mut events)
+                std.sys.Net.send(client,"$result\n")?
+                return true
+            }
             if m != "Tracing.end" || root.get("error") is .Some(_) {
                 std.sys.Net.send(client,"$raw\n")?
                 return true

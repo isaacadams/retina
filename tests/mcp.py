@@ -35,6 +35,9 @@ try:
     assert len(by_name) == len(tools)
     assert by_name["agent_browser_fill"]["inputSchema"]["required"] == ["selector", "text"]
     for name, arguments in [
+        ("observe", {"since": 0}),
+        ("at", {"revision": 1, "action": "eval", "selector": "@e1"}),
+        ("at", {"revision": 1, "action": "click", "selector": "button"}),
         ("unknown", {}), ("fill", {"selector": "#x"}),
         ("open", {"url": "file:///tmp/a"}), ("wait_ms", {"ms": -1}),
         ("open", {"url": "https://example.org", "extraArgs": ["--headed"]}),
@@ -50,6 +53,15 @@ try:
         direct = subprocess.check_output([exe, "mcp", "call", "agent_browser_get_title", "-"],
                                          input="{}", text=True)
         assert json.loads(direct) == reply
+        def invoke(name, **args):
+            return call("tools/call", {"name": "agent_browser_" + name, "arguments": args})["result"]
+        subprocess.check_call([exe, "eval", "document.body.innerHTML='<button>Test</button>';true"])
+        view = invoke("observe", interactive=True)["structuredContent"]["response"]["data"]
+        assert "[ref=e1]" in view["snapshot"]
+        assert not invoke("at", revision=view["revision"], action="click", selector="@e1")["isError"]
+        update = invoke("observe", interactive=True, since=view["revision"])["structuredContent"]["response"]["data"]
+        assert update["revision"] != view["revision"]
+        assert invoke("at", revision=view["revision"], action="click", selector="@e1")["isError"]
     print(f"MCP initialization, {len(tools)} schemas, validation and ping passed")
 finally:
     p.stdin.close()

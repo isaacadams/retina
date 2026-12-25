@@ -68,7 +68,7 @@ Consider one Save button inside `#panel` and thousands of unrelated siblings. Th
 | Find the requested area | [Evaluate outermost selector matches][scope], collect remote objects and describe each DOM subtree with shadow piercing | [Resolve one selected root](capture/snapshot.blood), currently the first CSS match or a resolved ref |
 | Read accessibility data | [Fetch the full AX tree][tree] as a typed response and filter it against the selected backend IDs. Check the document loader around capture. | Request `Accessibility.queryAXTree` on the resolved object. This limits the reply reaching Blood. Chromium can still do internal work elsewhere. |
 | Reuse identity | Track documents and frames, handle out-of-process frames, stage observations and [maintain revision baselines][revision] | [Daemon-held bindings](refs.blood) associate backend IDs with expected roles, names and frame context. Recheck before acting. |
-| Return updates | [Snapshot deltas][delta] support a full baseline, incremental updates and unchanged state | Retina computes a text difference after querying the selected tree. It still recaptures that tree. |
+| Return updates | [Snapshot deltas][delta] support a full baseline, incremental updates and unchanged state | Retina 0.4 reuses parsed nodes and formatted lines in the daemon and sends ordered edits. It still queries the selected tree. |
 
 This is an algorithmic advantage worth testing on **unique, narrow selectors**. Upstream supports multiple roots and additional frame and modal semantics. A fast result missing a second matching panel is an incorrect result on that task. Both implementations can benefit from more selective browser requests. The [before](benchmarks/review-previous.json) and [after](benchmarks/review-current.json) probes compare Retina versions only. [The three-way scoped harness](benchmarks/scoped.py) interleaves all three CLIs on a unique panel with 0, 500 or 2,000 unrelated siblings. It verifies the returned role and name, varies command order and reports medians after one warm-up. It does not establish equivalence for multi-match selectors.
 
@@ -92,9 +92,9 @@ In the [native rerun](benchmarks/rerun-native.jsonl) the two tools with monotoni
 
 Keep the long-lived binding in the daemon. In an agent adapter, give the model short aliases for just the current observation. The adapter can associate the model call with a revision internally. Reject the whole response if the tab, document, frame or revision changed before dispatch. For example, the agent could choose `@e2` from revision 17, the adapter could resolve it to `@e2000038`, and revision 18 would invalidate that mapping. Role and name checks still run at the target. Test against both raw refs and the simple renumbering control. Count retries and error recovery as part of the cost.
 
-This is evidence of model sensitivity on eight small fixtures. Additional models and larger pages are needed to see whether short aliases help in general. The current CLI does not offer revision-checked aliases.
+This is evidence of model sensitivity on eight small fixtures. Additional models and larger pages are needed to see whether short aliases help in general. Retina 0.4 implements [revision-checked aliases](OBSERVE.md) through observe and at.
 
-### First implementation to try
+### Further work on selective browser reads
 
 1. Assign a revision to a successful snapshot and store the exact selector, frame, document and rendering options. Accept a caller’s previous revision only if they match. Keep a bounded cache.
 2. Treat accessibility changes, DOM changes and navigations as **invalidation hints**. An event stream may omit off-screen or previously unrequested nodes. Cross-root labels, selection state, layout-only changes and modal changes can invalidate more than the edited subtree.

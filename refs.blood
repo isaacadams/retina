@@ -11,6 +11,8 @@ priv struct RefBinding {
 
 priv struct RefStore {
     next: u64 = 1
+    alias_revision: u64 = 0
+    alias_nodes: Vec<RefBinding> = []
     context: u64 = 0
     numbers: Map<u64,u64> = Map.new<u64,u64>()
     bindings: Map<u64,RefBinding> = Map.new<u64,RefBinding>()
@@ -20,10 +22,15 @@ priv struct RefStore {
 }
 
 priv fn refs_cmd(params: std.json.Value, mut store: RefStore, context: u64) -> str {
+    if (try params.get("aliasRevision")) is .Ok(request) {
+        let rev = request.as_u64() ?? return "{}"
+        if context != store.context || rev == 0 || rev != active_alias_revision(store) { return "{}" }
+        return "${store.alias_nodes.len()}"
+    }
     if (try params.get("number")) is .Ok(key) {
         if context != store.context { return "{}" }
         let n = key.as_u64() ?? return "{}"
-        let binding = store.bindings.get(n) ?? return "{}"
+        let binding = handle_binding(store,n) ?? return "{}"
         return "{\"binding\":${std.json.encode(binding)},\"context\":$context}"
     }
     if (try params.get("save")) is .Ok(value) {
@@ -38,6 +45,9 @@ priv fn refs_cmd(params: std.json.Value, mut store: RefStore, context: u64) -> s
     }
     let array = params.get("nodes") ?? return "{}"
     let nodes = std.json.decode<Vec<RefBinding>>(array.encode()) ?? return "{}"
+    if (try params.get("aliases")) is .Ok(flag) && (flag.as_bool() ?? false) {
+        return install_aliases(mut store,context,move nodes)
+    }
     let fresh = RefStore { next: store.next, context }
     let numbers: Vec<u64> = []
     for node in nodes {
@@ -48,7 +58,7 @@ priv fn refs_cmd(params: std.json.Value, mut store: RefStore, context: u64) -> s
             if old.role != node.role || old.name != node.name { number = 0 }
         }
         if number == 0 {
-            if fresh.next % 1000000 == 0 { return "{}" }
+            if fresh.next >= ALIAS_BASE || fresh.next % ALIAS_WIDTH == 0 { return "{}" }
             number = fresh.next
             fresh.next += 1
         }
@@ -57,6 +67,7 @@ priv fn refs_cmd(params: std.json.Value, mut store: RefStore, context: u64) -> s
         fresh.bindings.insert(number,node.clone())
     }
     if context != store.context { store.snapshot = ""; store.options = "" }
+    retire_aliases(mut store)
     store.context = context
     store.next = fresh.next
     store.numbers = move fresh.numbers

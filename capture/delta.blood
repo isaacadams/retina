@@ -1,0 +1,129 @@
+namespace retina
+
+priv struct ObservationChanges {
+    text: str = ""
+    patch: str = "[]"
+}
+
+@derive(Copy)
+priv struct LineMatch {
+    old: u64
+    new: u64
+    parent: u64
+}
+
+// Empty observations have no rows. Preserve blank rows and trailing LF.
+priv fn observation_lines(s: str) -> Vec<str> {
+    if s.is_empty() { return [] }
+    s.split("\n")
+}
+
+// Hunt-Szymanski LCS. For each old row, visit equal new rows in descending
+// order so a duplicate cannot match twice. Each tail stores the match ending
+// the shortest prefix of new that contains a subsequence of that length.
+// Limit candidate pairs to 131072 plus one row, including repeated strings.
+// Finish the current row for leftmost match ties, then splice the remainder.
+priv fn observation_matches(old: Vec<str>, new: Vec<str>, start: u64, end1: u64, end2: u64) -> Vec<LineMatch> {
+    let head = Map.new<str,u64>()
+    let prev: Vec<u64> = []
+    // Store indices plus one so zero denotes the end of the occurrence list.
+    for j in start..end2 {
+        prev.push(head.get(new[j]) ?? 0)
+        head.insert(new[j].clone(),j+1)
+    }
+    let chain: Vec<LineMatch> = []
+    let tails: Vec<u64> = []
+    let budget: u64 = 131072
+    for i in start..end1 {
+        let ptr = head.get(old[i]) ?? 0
+        while ptr != 0 {
+            if budget > 0 { budget -= 1 }
+            let j = ptr-1
+            ptr = prev[j-start]
+            let lo: u64 = 0
+            let hi = tails.len()
+            while lo < hi {
+                let mid = (lo+hi)/2
+                if chain[tails[mid]].new < j { lo = mid+1 } else { hi = mid }
+            }
+            if lo < tails.len() && chain[tails[lo]].new == j { continue }
+            let parent = if lo == 0 { 0 } else { tails[lo-1] }
+            let n = chain.len()
+            chain.push(LineMatch { old: i, new: j, parent })
+            if lo == tails.len() { tails.push(n) } else { tails[lo] = n }
+        }
+        if budget == 0 { break }
+    }
+    let reverse: Vec<LineMatch> = []
+    if !tails.is_empty() {
+        let n = tails[tails.len()-1]
+        for i in 0..tails.len() {
+            reverse.push(chain[n])
+            n = chain[n].parent
+        }
+    }
+    reverse
+}
+
+@derive(std.Json)
+priv struct LineSplice {
+    start: u64
+    delete: u64
+    insert: Vec<str>
+}
+
+// Splice indices refer to the partially updated document. The caller can
+// apply them in array order, even when earlier edits shift later line numbers.
+priv fn observation_changes(before: str, after: str) -> ObservationChanges {
+    if before == after { return ObservationChanges {} }
+    let old = observation_lines(before)
+    let new = observation_lines(after)
+    let prefix: u64 = 0
+    while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] { prefix += 1 }
+    let end1 = old.len()
+    let end2 = new.len()
+    while end1 > prefix && end2 > prefix && old[end1-1] == new[end2-1] { end1 -= 1; end2 -= 1 }
+    let matches = observation_matches(old,new,prefix,end1,end2)
+    let edits: Vec<LineSplice> = []
+    let rows: Vec<str> = []
+    let a = prefix
+    let b = prefix
+    let k = matches.len()
+    loop {
+        let x = if k == 0 { end1 } else { matches[k-1].old }
+        let y = if k == 0 { end2 } else { matches[k-1].new }
+        let end_old = x
+        let end_new = y
+        // When matching reached its candidate limit, trim unchanged rows
+        // adjacent to the final gap as well.
+        if k == 0 {
+            while a < x && b < y && old[a] == new[b] { a += 1; b += 1 }
+            while end_old > a && end_new > b && old[end_old-1] == new[end_new-1] {
+                end_old -= 1
+                end_new -= 1
+            }
+        }
+        if a != end_old || b != end_new {
+            let insert: Vec<str> = []
+            for i in a..end_old { rows.push("- ${old[i]}") }
+            for i in b..end_new {
+                rows.push("+ ${new[i]}")
+                insert.push(new[i].clone())
+            }
+            edits.push(LineSplice { start: b, delete: end_old-a, insert: move insert })
+        }
+        if k == 0 { break }
+        k -= 1
+        a = x+1
+        b = y+1
+    }
+    ObservationChanges { text: std.text.join(rows,"\n"), patch: std.json.encode(edits) }
+}
+
+priv fn observation_delta(before: str, after: str) -> str {
+    observation_changes(before,after).text
+}
+
+priv fn observation_patch(before: str, after: str) -> str {
+    observation_changes(before,after).patch
+}

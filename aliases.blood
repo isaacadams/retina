@@ -1,0 +1,89 @@
+namespace retina
+
+// Regular handles live below this boundary. Above it, a handle identifies
+// a specific observation and a one-based slot. Only the CLI sees this form.
+priv const ALIAS_BASE: u64 = 1000000000000
+priv const ALIAS_WIDTH: u64 = 1000000
+
+priv fn active_alias_revision(store: RefStore) -> u64 {
+    store.alias_revision
+}
+
+priv fn retire_aliases(mut store: RefStore) {
+    store.alias_revision = 0
+    store.alias_nodes = []
+}
+
+priv fn register_aliases(mut store: RefStore, context: u64, move nodes: Vec<RefBinding>) -> u64 {
+    let revision = store.next
+    let count = nodes.len()
+    if count >= ALIAS_WIDTH || revision >= ALIAS_BASE || revision % ALIAS_WIDTH == 0 { return 0 }
+    // Consume one revision per observation, independent of page size. In
+    // block one also skip the alias range when allocating future native refs.
+    store = RefStore { next: std.num.max(revision,count)+1, context, alias_revision: revision, alias_nodes: move nodes }
+    revision
+}
+
+priv fn install_aliases(mut store: RefStore, context: u64, move nodes: Vec<RefBinding>) -> str {
+    let count = nodes.len()
+    let revision = register_aliases(mut store,context,move nodes)
+    if revision == 0 { return "{}" }
+    let numbers: Vec<u64> = []
+    for i in 0..count { numbers.push(i+1) }
+    "{\"numbers\":${std.json.encode(numbers)},\"revision\":$revision}"
+}
+
+priv fn handle_binding(store: RefStore, number: u64) -> RefBinding fails { std.NotFound } {
+    if number < ALIAS_BASE { return store.bindings.get(number)? }
+    let packed = number-ALIAS_BASE
+    let slot = packed % ALIAS_WIDTH
+    if store.alias_revision == 0 || packed / ALIAS_WIDTH != store.alias_revision || slot == 0 || slot > store.alias_nodes.len() {
+        fail std.NotFound {}
+    }
+    store.alias_nodes[slot-1].clone()
+}
+
+priv fn alias_selector(s: str, revision: u64, count: u64) -> str {
+    if !is_ref(s) { return "" }
+    let offset: u64 = if s.starts_with("@") { 2 } else { 1 }
+    let slot = std.num.parse_u64(s[offset..s.len()]) ?? return ""
+    if slot == 0 || slot > count || slot >= ALIAS_WIDTH { return "" }
+    "@e${ALIAS_BASE + revision*ALIAS_WIDTH + slot}"
+}
+
+// Reuse the action option parser. Only replace selectors. For example,
+// fill @e1 @e1 must insert the literal text @e1 in the first field.
+priv fn alias_operands(args: Vec<str>, revision: u64, count: u64) -> Vec<str> {
+    if args.len() < 2 || revision == 0 || revision >= ALIAS_BASE { return [] }
+    let op = args[0]
+    let output = args.clone()
+    if op == "get" || op == "is" || op == "frame" || op == "wait" {
+        let pos: u64 = if op == "get" || op == "is" { 2 } else { 1 }
+        if pos >= args.len() { return [] }
+        output[pos] = alias_selector(args[pos],revision,count)
+        if output[pos].is_empty() { return [] }
+        return output
+    }
+    let allowed: Vec<str> = ["click","dblclick","hover","tap","check","uncheck","drag","focus","select","type","fill","clear","highlight","scrollintoview","scrollinto"]
+    if !allowed.contains(op) { return [] }
+    let opts = ActionOptions {}
+    if !action_options(args,mut opts).is_empty() { return [] }
+    let required: u64 = if op == "drag" { 2 } else { 1 }
+    if opts.a.len() < required { return [] }
+    let pos: u64 = 1
+    for i in 0..required {
+        while pos < args.len() && args[pos] != opts.a[i] { pos += 1 }
+        if pos == args.len() { return [] }
+        output[pos] = alias_selector(args[pos],revision,count)
+        if output[pos].is_empty() { return [] }
+        pos += 1
+    }
+    output
+}
+
+priv fn alias_command(port: u16,id: str,rev: u64,args: Vec<str>) -> Vec<str> needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    if rev == 0 || rev >= ALIAS_BASE { return [] }
+    let raw = cdp(port,id,"Retina.refs","{\"aliasRevision\":$rev}")?
+    let count = std.num.parse_u64(raw.trim()) ?? return []
+    alias_operands(args,rev,count)
+}

@@ -8,7 +8,7 @@ A browser CLI for agents written in Blood. Turn a page into a compact list of co
 
 ## Try it on Linux
 
-Retina 0.3.0 is a **partial alternative to agent-browser**. [Compatibility matrix](PARITY.md) · [Engineering review and known issues](AUDIT.md). The CLI, CDP transport, background session process and MCP server are Blood. Chromium runs DOM expressions sent over CDP. No Node, Python, ChromeDriver or curl is required to operate the CLI. The tests and measurement harness use Python.
+Retina 0.4.0 is a **partial alternative to agent-browser**. [Compatibility matrix](PARITY.md) · [Engineering review and known issues](AUDIT.md). The CLI, CDP transport, background session process and MCP server are Blood. Chromium runs DOM expressions sent over CDP. No Node, Python, ChromeDriver or curl is required to operate the CLI. The tests and measurement harness use Python.
 
 Build with Blood 0.0.22 and Clang 19. Install Chromium on your PATH or set `RETINA_EXECUTABLE_PATH` to your Chrome executable.
 
@@ -39,6 +39,12 @@ Serve the checkout fixture in another terminal with `python3 -m http.server 8000
 Use `--session NAME` for a separate profile, `--cdp PORT` to attach to a dedicated browser on loopback, or `--headed` on launch. For the original explicit-tab workflow, set `RETINA_PORT`, run `RETINA_SESSION=$(./retina start)` and export `RETINA_SESSION`. That environment variable pins a tab, so unset it for tab switching. Closing a managed session closes the browser. Closing an attached tab closes that tab.
 
 [Architecture and opportunities for Blood](ARCHITECTURE.md) · [Paired browser benchmark](benchmarks/) · Eight two-step tasks, a reference-numbering control and six forms with model-generated action plans.
+
+## Incremental observations
+
+For model-driven interactions use `./retina observe -i --json`. Send the model the snapshot, retain its revision and bind the returned choice to that revision with `./retina at REV click @e1`. On the next turn, `./retina observe -i --since REV --json` returns a full view, a replayable patch or an unchanged result. Update the revision in every case. The short refs start at e1 in each view. Older revisions fail closed.
+
+[Observation protocol, examples and limitations](OBSERVE.md) · [Browser replay tests](tests/observation.py)
 
 ## Agent workflows
 

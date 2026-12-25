@@ -1,0 +1,39 @@
+namespace retina
+
+test "observation splices include only changed runs and use current offsets" {
+    let before = "A\nB\nC\nD\nE"
+    let after = "A\nC\nD\nF\nG"
+    let changes = observation_changes(before,after)
+    assert changes.text == "- B\n- E\n+ F\n+ G"
+    assert changes.patch == r#"[{"start":1,"delete":1,"insert":[]},{"start":3,"delete":1,"insert":["F","G"]}]"#
+    assert observation_delta(before,before).is_empty()
+    assert observation_patch(before,before) == "[]"
+    assert observation_delta("A\nB\nA\nB","B\nA\nB\nA").split("\n").len() == 2
+}
+
+// Reconstruct with current-document offsets, keeping duplicate, empty,
+// quoted and Unicode rows, including a trailing newline.
+test "observation splice replay round trips" {
+    let cases = ["","A","\n","A\n","A\nB","B\nA","A\nA\nA","B\nA\nB\nA","A\n\nB","\"東京\"\nB\n\n","\\Ｘ\nA\nB\nC"]
+    for before in cases {
+        for after in cases {
+            let rows = observation_lines(before)
+            let edits = std.json.decode<Vec<LineSplice>>(observation_patch(before,after))?
+            for edit in edits {
+                assert edit.start+edit.delete <= rows.len()
+                let out: Vec<str> = []
+                for i in 0..edit.start { out.push(rows[i].clone()) }
+                for added in edit.insert { out.push(added.clone()) }
+                for i in edit.start+edit.delete..rows.len() { out.push(rows[i].clone()) }
+                rows = move out
+            }
+            assert std.text.join(rows,"\n") == after
+        }
+    }
+}
+
+test "many repeated lines remain compact when matching reaches the budget" {
+    let block = ""
+    for i in 0..500 { block.push("duplicate\n") }
+    assert observation_delta("old\n${block}end","new\n${block}done") == "- old\n+ new\n- end\n+ done"
+}

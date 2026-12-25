@@ -6,7 +6,7 @@ The reference is the [0.45.1 CLI](https://www.npmjs.com/package/agent-browser/v/
 |---|---|---|
 | Sessions | Linux Chromium launch, loopback CDP port, named persistent profiles, connect, session list, managed close --all, init scripts, executable and browser args | Full crash recovery, remote transports, hosted providers, non-Linux launch, other engines and mobile |
 | Navigation | open/goto/navigate, reload, back/forward, read, pushstate | Exact readiness rules, Next.js routing, readable extraction and protocol variants |
-| Accessibility | Chromium AX tree, interactive, compact, depth, scope, URL and delta snapshots, JSON refs | Shadow DOM coverage, multi-match scopes, document restoration, full accessibility audits |
+| Accessibility | Chromium AX tree, interactive, compact, depth, scope, URL and delta snapshots, JSON refs, [revision-bound observations](OBSERVE.md) | Automatic upstream --observe attachment, browser-side dirty-region tracking, shadow DOM coverage, multi-match scopes, document restoration, full accessibility audits |
 | Inputs | Click, double click, hover, check, tap, drag, focus, fill, type, press, keyboard, mouse, scroll, select, upload, download | Full keyboard layouts, human pointer paths, locator retries, all upload/download modes |
 | Queries | get, is, find, wait and eval, including stdin | Exact selector engine, waits across navigation, tracking requests started before attachment |
 | Capture | PNG, JPEG, full page, annotated and scoped images, PDF, snapshot and image diffs, URL comparison, native WebM, read-only WebSocket viewer | MP4, contact sheets, remote input, antialias handling, JPEG threshold, exact diff schema |
@@ -14,7 +14,7 @@ The reference is the [0.45.1 CLI](https://www.npmjs.com/package/agent-browser/v/
 | State | Cookies and current-origin import, local and session storage, named state save/load/show/list/rename/clear/clean, viewport, device presets, media, location, clipboard | Multi-origin restore, encrypted state, full device catalog, auth vault and credential providers |
 | Network | Offline, headers, request log, mock/abort routes, HAR 1.2 export | Full header capture, authentication challenges, resource filters, complete glob and CORS semantics |
 | Diagnostics | Console, errors, highlight, trace, CPU profiler, basic page timings | Full Web Vitals, React inspection, interactive DevTools |
-| Agent use | Batch argv and stdin, JSON results, 31 MCP tools | Exact JSON and error schemas, MCP tool breadth, policy enforcement, confirmation, chat and multi-session dashboard |
+| Agent use | Batch argv and stdin, JSON results, 33 MCP tools | Exact JSON and error schemas, MCP tool breadth, policy enforcement, confirmation, chat and multi-session dashboard |
 | Ecosystem | Build from source | Installers, plugin and skill management, flows, WebMCP and Poppy |
 
 ## Work to prioritize
@@ -26,7 +26,7 @@ The reference is the [0.45.1 CLI](https://www.npmjs.com/package/agent-browser/v/
 
 ## Differences that affect migration
 
-| Upstream behavior or option | Retina 0.3.0 |
+| Upstream behavior or option | Retina 0.4.0 |
 |---|---|
 | `open` without a URL | Opens about:blank. |
 | Stable references across session snapshots | Daemon-backed backend node IDs, scoped to the current target and frame. A scoped snapshot currently selects the first matching root. |

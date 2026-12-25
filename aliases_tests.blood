@@ -1,0 +1,47 @@
+namespace retina
+
+test "aliases are bound to a unique revision and do not collide with native handles" {
+    let store = RefStore {}
+    let aliases = std.json.Value.parse(r#"{"nodes":[{"backend":8,"role":"button","name":"Buy"},{"backend":2,"role":"button","name":"Save"}],"aliases":true}"#)?
+    let native = std.json.Value.parse(r#"{"nodes":[{"backend":8,"role":"button","name":"Buy"}]}"#)?
+    let ask = std.json.Value.parse(r#"{"aliasRevision":2}"#)?
+    assert refs_cmd(native,mut store,0) == "[1]"
+    assert refs_cmd(aliases,mut store,0) == r#"{"numbers":[1,2],"revision":2}"#
+    assert refs_cmd(ask,mut store,0) == "2"
+    assert refs_cmd(ask,mut store,8) == "{}"
+    let old = ALIAS_BASE + 2*ALIAS_WIDTH + 1
+    let encoded = std.json.Value.parse("{\"number\":$old}")?
+    assert refs_cmd(encoded,mut store,0).contains(r#""name":"Buy""#)
+    assert (try handle_binding(store,1)) is .Err { .. }
+    assert (try handle_binding(store,2)) is .Err { .. }
+    assert refs_cmd(aliases,mut store,0) == r#"{"numbers":[1,2],"revision":3}"#
+    assert (try handle_binding(store,old)) is .Err { .. }
+    assert refs_cmd(native,mut store,0) == "[4]"
+    assert active_alias_revision(store) == 0
+    assert (try handle_binding(store,old+ALIAS_WIDTH)) is .Err { .. }
+}
+
+test "only selectors are translated" {
+    let alias = alias_operands(["fill","@e1","@e1"],11,2)
+    assert alias.len() == 3 && alias[1] != "@e1" && alias[2] == "@e1"
+    let typed = alias_operands(["type","--delay","3","--","@e2","@e1"],11,2)
+    assert typed.len() == 6 && typed[4] != "@e2" && typed[5] == "@e1"
+    let drag = alias_operands(["drag","e1","@e2"],11,2)
+    assert drag.len() == 3 && drag[1] == alias[1] && drag[2] == typed[4]
+    assert alias_operands(["drag","e1","@e3"],11,2).is_empty()
+    assert alias_operands(["eval","@e1"],11,2).is_empty()
+    assert alias_operands(["click","#button"],11,2).is_empty()
+    assert alias_operands(["click","@e0"],11,2).is_empty()
+    assert alias_operands(["click","@e1"],0,2).is_empty()
+}
+
+test "each target block issues unique alias revisions" {
+    let store = RefStore { next: 2000001 }
+    let aliases = std.json.Value.parse(r#"{"nodes":[],"aliases":true}"#)?
+    assert refs_cmd(aliases,mut store,0) == r#"{"numbers":[],"revision":2000001}"#
+    retire_aliases(mut store)
+    assert active_alias_revision(store) == 0
+    assert refs_cmd(aliases,mut store,0) == r#"{"numbers":[],"revision":2000002}"#
+    store = RefStore { next: 3000000 }
+    assert refs_cmd(aliases,mut store,0) == "{}"
+}

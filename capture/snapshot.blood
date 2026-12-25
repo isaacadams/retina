@@ -11,6 +11,9 @@ priv struct AxNode {
     index: u64
     number: u64 = 0
     action: bool
+    rendered: str = ""
+    rendered_depth: u64 = 0
+    rendered_number: u64 = 0
 }
 
 @derive(std.Json)
@@ -24,6 +27,8 @@ priv struct AxOptions {
 
 priv struct AxOutput {
     assign_refs: bool = true
+    observing: bool = false
+    bindings: Vec<RefBinding> = []
     lines: Vec<str>
     refs: Vec<str>
     elements: Vec<u64>
@@ -43,74 +48,92 @@ priv fn ax_string(node: std.json.Cursor, key: str) -> str {
     sub.str_or("value","") ?? ""
 }
 
+priv fn ax_parse(item: std.json.Cursor) -> AxNode fails { std.json.Bad } {
+    let flags: Vec<str> = []
+    let url = ""
+    if (try item.field("properties")) is .Ok(properties) {
+        let p = properties
+        while p.next_elem()? is .Some(prop) {
+            let label = prop.str_or("name","")?
+            let field = prop.field("value")?.field("value") ?? continue
+            let val = field.as_str() ?? std.text.from_utf8_lossy(field.raw()?)
+            if label == "url" { url = val.clone() }
+            else if label == "level" || label == "checked" || label == "expanded" || label == "pressed" { flags.push("$label=$val") }
+            else if val == "true" && (label == "focused" || label == "disabled" || label == "selected" || label == "required" || label == "readonly") { flags.push(label.clone()) }
+        }
+    }
+    let children: Vec<str> = []
+    if (try item.field("childIds")) is .Ok(list) {
+        let ids = list
+        while ids.next_elem()? is .Some(child) { children.push(child.as_str()?) }
+    }
+    let role = ax_string(item,"role")
+    let index = item.u64_or("backendDOMNodeId",0)?
+    let action = ax_action(role) && index != 0
+    AxNode { key: item.str_or("nodeId","")?, role: move role, name: ax_string(item,"name"), value: ax_string(item,"value"), flags: move flags, url: move url, children: move children, index, action }
+}
+
 priv fn ax_nodes(data: str) -> Vec<AxNode> fails { std.json.Bad } {
     let items = std.json.Cursor.new(data).field("result")?.field("nodes")?
     let nodes: Vec<AxNode> = []
     while items.next_elem()? is .Some(item) {
-        let flags: Vec<str> = []
-        let url = ""
-        if (try item.field("properties")) is .Ok(properties) {
-            let p = properties
-            while p.next_elem()? is .Some(prop) {
-                let label = prop.str_or("name","")?
-                let field = prop.field("value")?.field("value") ?? continue
-                let val = field.as_str() ?? std.text.from_utf8_lossy(field.raw()?)
-                if label == "url" { url = val.clone() }
-                else if label == "level" || label == "checked" || label == "expanded" || label == "pressed" { flags.push("$label=$val") }
-                else if val == "true" && (label == "disabled" || label == "selected" || label == "required" || label == "readonly") { flags.push(label.clone()) }
-            }
-        }
-        let children: Vec<str> = []
-        if (try item.field("childIds")) is .Ok(list) {
-            let ids = list
-            while ids.next_elem()? is .Some(child) { children.push(child.as_str()?) }
-        }
-        let role = ax_string(item,"role")
-        let index = item.u64_or("backendDOMNodeId",0)?
-        let action = ax_action(role) && index != 0
-        nodes.push(AxNode { key: item.str_or("nodeId","")?, role: move role, name: ax_string(item,"name"), value: ax_string(item,"value"), flags: move flags, url: move url, children: move children, index, action })
+        nodes.push(ax_parse(item)?)
     }
     nodes
 }
 
-priv fn ax_render(nodes: Vec<AxNode>, lookup: Map<str,u64>, pos: u64, options: AxOptions, depth: u64, hops: u64, mut out: AxOutput) {
+priv fn ax_render(mut nodes: Vec<AxNode>, lookup: Map<str,u64>, pos: u64, options: AxOptions, depth: u64, hops: u64, mut out: AxOutput) {
     if depth > options.depth || hops > 200 { return }
-    let n = nodes[pos]
+    let n = nodes[pos].clone()
     let role = n.role
     if role == "InlineTextBox" { return }
     let skip = role == "RootWebArea" || role == "none" || role == "generic" || (options.interactive && !n.action)
     let before = out.lines.len()
     if !skip {
-        let line = ""
-        for i in 0..depth { line.push("  ") }
-        line.push("- $role")
-        if !n.name.is_empty() { line.push(" ${std.json.encode(n.name)}") }
-        let attrs = n.flags.clone()
-        if n.action && out.assign_refs {
-            out.elements.push(n.index)
-            let number = n.number
-            out.numbers.push(number)
-            attrs.push("ref=e$number")
-            let entry = std.json.encode(n.name)
-            out.refs.push("\"e$number\":{\"name\":$entry,\"role\":${std.json.encode(role)}}")
-            out.legend.push("[$number] $role $entry")
+        let number = if out.observing { out.bindings.len()+1 } else { n.number }
+        if out.observing && n.action {
+            out.bindings.push(RefBinding { backend: n.index, role: role.clone(), name: n.name.clone() })
         }
-        if options.urls && role == "link" && !n.url.is_empty() { attrs.push("url=${n.url}") }
-        let joined = std.text.join(attrs,", ")
-        if !attrs.is_empty() { line.push(" [$joined]") }
-        if !n.value.is_empty() { line.push(": ${n.value}") }
-        out.lines.push(move line)
+        if out.observing && n.rendered_depth == depth && n.rendered_number == number && !n.rendered.is_empty() {
+            out.lines.push(n.rendered.clone())
+        } else {
+            let line = ""
+            for i in 0..depth { line.push("  ") }
+            line.push("- $role")
+            if !n.name.is_empty() { line.push(" ${std.json.encode(n.name)}") }
+            let attrs = n.flags.clone()
+            if n.action && out.assign_refs {
+                out.elements.push(n.index)
+                out.numbers.push(number)
+                attrs.push("ref=e$number")
+                if !out.observing {
+                let entry = std.json.encode(n.name)
+                out.refs.push("\"e$number\":{\"name\":$entry,\"role\":${std.json.encode(role)}}")
+                out.legend.push("[$number] $role $entry")
+                }
+            }
+            if options.urls && role == "link" && !n.url.is_empty() { attrs.push("url=${n.url}") }
+            let joined = std.text.join(attrs,", ")
+            if !attrs.is_empty() { line.push(" [$joined]") }
+            if !n.value.is_empty() { line.push(": ${n.value.replace("\n","\\n").replace("\r","\\r")}") }
+            if out.observing {
+                nodes[pos].rendered = line.clone()
+                nodes[pos].rendered_depth = depth
+                nodes[pos].rendered_number = number
+            }
+            out.lines.push(move line)
+        }
     }
     let next = if skip { depth } else { depth+1 }
     for child in n.children {
         let child_pos = lookup.get(child) ?? continue
         if n.action && (nodes[child_pos].role == "StaticText" || role == "textbox") { continue }
-        ax_render(nodes,lookup,child_pos,options,next,hops+1,mut out)
+        ax_render(mut nodes,lookup,child_pos,options,next,hops+1,mut out)
     }
     if !skip && options.compact && !n.action && n.name.is_empty() && n.value.is_empty() && out.lines.len() == before + 1 { let _ = out.lines.pop() ?? "" }
 }
 
-priv fn collect_ax(port: u16, id: str, opts: AxOptions, mut out: AxOutput) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+priv fn ax_root(port: u16, id: str, opts: AxOptions) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let sel = std.json.encode(opts.selector)
     let obj = ""
     if is_ref(opts.selector) {
@@ -120,6 +143,11 @@ priv fn collect_ax(port: u16, id: str, opts: AxOptions, mut out: AxOutput) -> bo
             else { "[...document.querySelectorAll('[aria-modal=true]')].reverse().find(e=>{const r=e.getBoundingClientRect();return r.width&&r.height&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth&&e.checkVisibility({opacityProperty:true,visibilityProperty:true})})||document" }
         obj = act_object(port,id,expression)?
     }
+    obj
+}
+
+priv fn collect_ax(port: u16, id: str, opts: AxOptions, mut out: AxOutput) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let obj = ax_root(port,id,opts)?
     if obj.is_empty() { return false }
     let params = "{\"objectId\":${std.json.encode(obj)}}"
     defer { let _ = cdp(port,id,"Runtime.releaseObject",params) ?? "" }
@@ -145,7 +173,7 @@ priv fn collect_ax(port: u16, id: str, opts: AxOptions, mut out: AxOutput) -> bo
         if numbers.len() != actions.len() { return false }
         for i in 0..actions.len() { nodes[actions[i]].number = numbers[i] }
     }
-    ax_render(nodes,lookup,0,opts,0,0,mut out)
+    ax_render(mut nodes,lookup,0,opts,0,0,mut out)
     true
 }
 

@@ -33,9 +33,9 @@ priv fn batch_words(line: str) -> Vec<str> {
 }
 
 priv fn batch_data(cmd: Vec<str>, output: str) -> str {
-    if cmd[0] == "storage" || cmd[0] == "cookies" || cmd[0] == "snapshot" {
+    if cmd[0] == "storage" || cmd[0] == "cookies" || (cmd[0] == "snapshot" || cmd[0] == "observe") {
         if (try std.json.Doc.parse(output)) is .Ok(doc) {
-            if cmd[0] == "snapshot" {
+            if (cmd[0] == "snapshot" || cmd[0] == "observe") {
                 if doc.root().get("data") is .Some(data) { return data.encode() }
             } else if doc.root().is_object() { return doc.root().encode() }
         }
@@ -50,7 +50,7 @@ priv fn batch_data(cmd: Vec<str>, output: str) -> str {
     let key = "result"
     if cmd[0] == "get" && cmd.len() > 1 { key = cmd[1].clone() }
     if cmd[0] == "is" && cmd.len() > 1 { key = cmd[1].clone() }
-    if cmd[0] == "snapshot" { key = "snapshot" }
+    if (cmd[0] == "snapshot" || cmd[0] == "observe") { key = "snapshot" }
     if cmd[0] == "screenshot" || cmd[0] == "pdf" { key = "path" }
     let value = std.json.encode(output)
     if cmd[0] == "eval" || cmd[0] == "is" || (cmd[0] == "get" && (key == "count" || key == "box" || key == "styles")) {
@@ -162,7 +162,7 @@ priv fn wrapped(args: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Env, std.sys
         let argv = cmd.clone()
         if json && cmd[0] == "cookies" { argv[0] = "__cookies_json" }
         if json && cmd[0] == "storage" { argv[0] = "__storage_json" }
-        if json && cmd[0] == "snapshot" { argv.push("--json") }
+        if json && (cmd[0] == "snapshot" || cmd[0] == "observe") { argv.push("--json") }
         let input = ""
         if !batch && cmd[0] == "eval" && cmd.len() == 2 && cmd[1] == "--stdin" {
             let bytes = std.sys.Stdio.read_all_bytes(4194304) ?? return batch_failure("cannot read script",json)?

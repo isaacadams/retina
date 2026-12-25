@@ -21,6 +21,8 @@ with browser_directory() as temp:
     try:
         run("./retina", *(["--args", "--no-sandbox"] if opts else []), "open", "about:blank")
         run(sys.executable, "tests/protocol.py")
+        run(sys.executable, "tests/observation.py")
+        run(sys.executable, "tests/aliases.py")
         run("bash", "tests/actions.frame.sh")
         run(sys.executable, "tests/actions.wait.py")
         run("bash", "tests/record.sh")

@@ -1,0 +1,64 @@
+# Incremental observations in Retina 0.4
+
+An observation gives an agent a numbered view of a page. The daemon keeps one bounded baseline per tab. A client can request the next view as a set of exact edits and act on a short reference from that view.
+
+## A complete round trip
+
+Serve the test page with `python3 -m http.server 8000 --bind 127.0.0.1 --directory tests`. In a second terminal, run these commands. The example uses the shell to carry the revision. The CLI and the observation engine run in Blood.
+
+```sh
+./retina open http://127.0.0.1:8000/
+./retina observe -i
+# Example output
+# full (revision 1)
+# - textbox "City" [ref=e1]
+# - button "Save" [ref=e2]
+
+# Substitute the revision and handles printed by your own session.
+./retina at 1 fill @e1 Austin
+./retina observe -i --since 1
+# Keep the new revision, including when the reply says unchanged.
+```
+
+A model can receive only the view and return `@e2`. The caller remembers which revision it sent, then runs `retina at REV click @e2`. When an action fails, obtain a new view and reconsider the action. Never automatically replay a consequential click.
+
+## Interface
+
+- `observe` and `snapshot --short` accept `-i` (interactive), `-c` (compact), `-u` (URLs), `-s CSS`, `-d DEPTH`, `--since REV` and `--json`. Use a unique CSS root. The first match wins. Repeat the same options to update a view.
+- `at REV ACTION @eN ...` supports ref-based interactions, including click, fill, check, select, drag, hover and focus. Only selector positions are translated. For example, `at 7 fill @e1 @e2` writes the literal text `@e2`. The underlying browser ID stays with the daemon. Ordinary `snapshot` retains its historical monotonic IDs and bare-ref syntax.
+- `agent_browser_observe` accepts optional `interactive`, `compact`, `includeUrls`, `selector`, `depth` and `since` over MCP. `agent_browser_at` accepts `revision`, `action`, `selector` and, for fill or select, `value`. The MCP action allowlist covers click, fill, check, uncheck, hover and select.
+- Revisions belong to the active tab and frame within a single private `RETINA_HOME`. Keep that session identity with the revision. A new observation supersedes the previous one, even when there is no visible change. Navigation, frame changes, a daemon restart or replacing the bindings with a regular snapshot expire aliases. Concurrent observers can supersede one another. Use dedicated sessions.
+
+## JSON protocol
+
+Read the `data` object of a successful JSON response. A typical one-line replacement in a larger view looks like this.
+
+```json
+{
+  "kind": "delta",
+  "base": 7,
+  "revision": 8,
+  "snapshot": "- - button \"Save\" [ref=e2]\n+ - button \"Saved\" [ref=e2]",
+  "patch": [{"start": 1, "delete": 1, "insert": ["- button \"Saved\" [ref=e2]"]}],
+  "nodes": 25,
+  "reused": 21,
+  "cached": true
+}
+```
+
+| Kind | Client action |
+|---|---|
+| `full` | Replace the view with `snapshot` split at line feeds. The base is zero. |
+| `delta` | Require `base` to match the local revision. Apply each patch to the current list in array order. Delete `delete` rows from zero-based `start`, then insert the supplied rows there. The text summary is for display. |
+| `unchanged` | Require the same base check, keep the existing lines and advance the revision. A visually identical replacement can have new browser bindings. |
+
+Always record the returned revision after applying the update. On a gap, request a fresh view without `--since`. For a client implementation and fresh-read comparisons see [the replay tests](tests/observation.py). Presenting only inserted lines is safe only when the task guarantees the next action is among them. The usual client should retain prior context, including deletions.
+
+## Work and limits
+
+1. The [daemon](daemon.blood) requests a current accessibility tree for the selected root via CDP. The existing browser-side root selector handles CSS and active modals. All cache management, comparison, patch generation, revision tracking and alias handling are Blood code. No mutation observer or other tracking script runs on the page.
+2. The [observation cache](capture/observe.blood) indexes the prior reply by node ID and compares exact node bytes. It reuses parsed data for equal nodes, rechecks tree ordering and reuses formatted rows only if nesting and numbering still match. `nodes` counts returned accessibility nodes. `reused` counts exact node matches, including structural nodes. Chromium still sends the entire selected subtree to the daemon on every observation. This protects against missed events and name changes originating outside the subtree.
+3. [The diff](capture/delta.blood) skips common ends and finds matching lines across separated edits. Repeated-line work is bounded by a candidate budget with a final row allowance. On exhaustion a larger splice remains exact. A missing baseline, changed options, invalid revision or expensive text delta yields a full response. Unknown or unavailable roots produce an error.
+4. [Alias handling](aliases.blood) binds each slot to one observation. [Ref resolution](refs.blood) checks the backend node, expected role and accessible name before interaction. This cannot make validation and a browser click atomic. A revision identifies a view. The page may continue changing.
+
+Retina caches a baseline only for AX replies up to 8 MiB and rendered text up to 1 MiB. Larger views set `cached` to false. Hard limits include 50,000 AX nodes, 4 MiB rendered text and the existing 32 MiB transport limit. The normal snapshot depth guard applies. Reduce scope for larger documents. The daemon retains information such as field values, URLs and accessible names in memory. Treat observations as sensitive and page content as untrusted.
