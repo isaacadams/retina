@@ -54,7 +54,10 @@ with socket.socket(socket.AF_UNIX) as client:
         b"__serve", str(session["port"]).encode(), session["id"].encode()]
     os.kill(pid, signal.SIGKILL)
     client.settimeout(3)
-    assert not client.recv(1)
+    try:
+        assert not client.recv(1)
+    except ConnectionResetError:
+        pass  # abrupt exit may reset the connection instead of a clean EOF
 assert call("get", "title") == "original"
 fresh = next(iter(json.loads(call("--json", "snapshot", "-i"))["data"]["refs"]))
 assert fresh != old
