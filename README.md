@@ -38,13 +38,13 @@ Serve the checkout fixture in another terminal with `python3 -m http.server 8000
 
 Use `--session NAME` for a separate profile, `--cdp PORT` to attach to a dedicated browser on loopback, or `--headed` on launch. For the original explicit-tab workflow, set `RETINA_PORT`, run `RETINA_SESSION=$(./retina start)` and export `RETINA_SESSION`. That environment variable pins a tab, so unset it for tab switching. Closing a managed session closes the browser. Closing an attached tab closes that tab.
 
-[Architecture and opportunities for Blood](ARCHITECTURE.md) · [Adaptive context benchmarks](benchmarks/ADAPTIVE.md) · [Retina 0.4 AI benchmarks](benchmarks/OBSERVATIONS.md) · [Earlier comparison](benchmarks/README.md)
+[Architecture and opportunities for Blood](ARCHITECTURE.md) · [Constraint benchmarks](benchmarks/CONSTRAINTS.md) · [Adaptive context benchmarks](benchmarks/ADAPTIVE.md) · [Retina 0.4 AI benchmarks](benchmarks/OBSERVATIONS.md) · [Earlier comparison](benchmarks/README.md)
 
 ## Adaptive context
 
 Run `./retina observe -i --adaptive --goal "Choose the cheapest available ticket" --json`. Give the model `data.context` and keep `data.revision` for its action. Retina selects groups of related controls, preserves original refs and can omit unrelated navigation. Read the [selection rules and fallback guidance](OBSERVE.md#adaptive-context-selection) before using it for consequential actions.
 
-Add `--constraints` with a single-step goal such as `"Arrive before 9am"` to flag explicit conflicts in the model view. A 9am departure gets a warning and remains selectable. [Supported constraints and limitations](OBSERVE.md#constraint-hints)
+Add `--constraints` with a single-step goal such as `"Arrive before 9am"` to flag explicit conflicts in the model view. A 9am arrival gets a warning and remains selectable. [Supported constraints and limitations](OBSERVE.md#constraint-hints)
 
 ## Incremental observations
 
