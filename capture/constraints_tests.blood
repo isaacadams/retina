@@ -1,0 +1,26 @@
+namespace retina
+
+test "clock boundaries, minutes and twelve-hour rollover" {
+    let morning = goal_bound("Arrive before 9am.")
+    assert constraint_note(morning,"Flight 9am") == " [exclude: need <9am]"
+    assert constraint_note(morning,"Flight 8:59 am").is_empty()
+    assert constraint_note(morning,"12am").is_empty()
+    assert !constraint_note(morning,"12pm").is_empty()
+    assert constraint_note(morning,"9:60am").is_empty()
+    assert constraint_note(morning,"8am 10am").is_empty()
+    assert !constraint_note(goal_bound("after 10:30 PM"),"10:30pm").is_empty()
+}
+
+test "capacity, price, ambiguity and explicit availability" {
+    let van = goal_bound("van that carries 900 kg")
+    assert !constraint_note(van,"800kg van").is_empty()
+    for name in ["900kg van","1.2kg","800lb","800kg to 1200kg","1,800kg","800kg 1000kg"] {
+        assert constraint_note(van,name).is_empty()
+    }
+    assert !constraint_note(goal_bound("under $50"),"$50").is_empty()
+    assert constraint_note(goal_bound("at most $50"),"$50").is_empty()
+    assert !constraint_note(goal_bound("at least 16GB"),"8GB laptop $2").is_empty()
+    assert !constraint_note(goal_bound("available SSD"),"SSD sold out").is_empty()
+    assert constraint_note(goal_bound("available SSD"),"not sold out").is_empty()
+    assert constraint_note(goal_bound("after 9am or before 5pm"),"8am").is_empty()
+}

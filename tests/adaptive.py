@@ -101,6 +101,17 @@ def test():
     fresh = json.loads(run(*args, "--since", str(alert["revision"])))["data"]
     assert fresh["kind"] == "unchanged", fresh
     assert "Reservation cancelled" in fresh["context"] and "Seat allocation changed" not in fresh["context"], fresh
+    reject("observe", "--constraints", "--adaptive")
+    reject("observe", "--constraints", "--goal", "before 9am")
+    run("eval", "document.body.innerHTML='<button>8:55am</button><button>9am</button>';true")
+    controls = ("observe", "-i", "--json", "--adaptive", "--goal", "before 9am")
+    plain = json.loads(run(*controls))["data"]
+    flagged = json.loads(run(*controls, "--constraints", "--since", str(plain["revision"])))["data"]
+    assert flagged["kind"] == "unchanged" and "[exclude" not in plain["context"]
+    assert flagged["context"] == plain["context"] + " [exclude: need <9am]", flagged
+    assert flagged["selection"]["characters"] == len(flagged["context"])
+    reset = json.loads(run(*controls, "--since", str(flagged["revision"])))["data"]
+    assert reset["context"] == plain["context"] and reset["kind"] == "unchanged"
     print("Adaptive selection, unchanged alternatives, Unicode, replay, goal changes and revision checks passed")
 
 

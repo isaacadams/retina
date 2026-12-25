@@ -119,8 +119,10 @@ def view(run, arm, previous, goal, legacy):
         raw = run(*cmd)
         return json.loads(raw)["data"]["snapshot"], dict(kind="full", revision=None,
                                                         bytes=len(raw.encode()), command=cmd)
-    if arm == "adaptive":
+    if arm in ("adaptive","constraints"):
         cmd = ["observe", "-i", "--json", "--adaptive", "--goal", goal]
+        if arm == "constraints":
+            cmd.append("--constraints")
         if previous is not None:
             cmd.extend(["--since", str(previous)])
         raw = run(*cmd)
@@ -186,7 +188,7 @@ def attempt(run, arm, case, idx, url, dry, legacy, split=False):
             answer = re.fullmatch(r"@?(e\d+)",record["answer"])
             if not answer or answer[1] not in REF.findall(text):
                 raise ValueError("invalid or undisplayed ref")
-            click(timed,"observe" if arm=="adaptive" else arm,revision,answer[1])
+            click(timed,"observe" if arm in ("adaptive","constraints") else arm,revision,answer[1])
     except (ValueError,subprocess.SubprocessError) as exc:
         error = str(exc)
     elapsed = time.perf_counter() - start
@@ -234,6 +236,7 @@ def main():
     ap.add_argument("retina", nargs="?")
     ap.add_argument("reference", nargs="?")
     ap.add_argument("--baseline")
+    ap.add_argument("--v05", help="optional frozen binary for the adaptive arm")
     ap.add_argument("--report")
     ap.add_argument("--split", action="store_true", help="use only the current goal clause for all tools")
     ap.add_argument("--legacy",action="store_true")
@@ -244,8 +247,8 @@ def main():
     if args.report:
         return report(args.report)
     arms = args.arms.split(",")
-    if len(set(arms)) != len(arms) or set(arms)-set(ARMS + ["upstream-main"]):
-        ap.error("choose unique arms from "+", ".join(ARMS + ["upstream-main"]))
+    if len(set(arms)) != len(arms) or set(arms)-set(ARMS + ["upstream-main","constraints"]):
+        ap.error("choose unique arms from "+", ".join(ARMS + ["upstream-main","constraints"]))
     cases = LEGACY if args.legacy else CASES
     rng = random.Random(91)
     rng.shuffle(arms)
@@ -260,13 +263,15 @@ def main():
         clients = {}
         for arm in arms:
             exe = args.baseline if arm in ("full","observe") else args.reference if arm.startswith("upstream") else args.retina
+            if arm == "adaptive" and args.v05:
+                exe = args.v05
             if not exe:
                 ap.error(f"missing binary for {arm}")
             run = stack.enter_context(browser(Path(temp)/arm, exe, args.no_sandbox))
             clients[arm] = run
             run("open",url+"warm")
             text, meta = view(run,arm,None,"Start",args.legacy)
-            click(run,"observe" if arm=="adaptive" else arm,meta["revision"],REF.search(text)[1])
+            click(run,"observe" if arm in ("adaptive","constraints") else arm,meta["revision"],REF.search(text)[1])
             assert run("get","title")=="0"
         if not args.dry_run:
             ask("Reply only with @e1.")

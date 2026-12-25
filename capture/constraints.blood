@@ -1,0 +1,116 @@
+namespace retina
+
+// Single-step hints only. Compare like units, never infer missing values.
+priv struct Bound {
+    unit: str = ""
+    op: str = ""
+    value: u64 = 0
+    label: str = ""
+    stock: bool = false
+}
+
+priv fn bound_words(text:str) -> Vec<str> {
+    let s = std.text.lower(text.trim())
+    if s.ends_with(".") { s = s[0..s.len()-1].clone() }
+    let words:Vec<str> = []
+    for word in s.split(" ") {
+        if !word.is_empty() { words.push(word.clone()) }
+    }
+    words
+}
+
+priv fn bound_digits(s:str) -> bool {
+    if s.is_empty() || s.len() > 9 { return false }
+    for c in s.chars() { if c < 48 || c > 57 { return false } }
+    true
+}
+
+priv fn quantity(words:Vec<str>, i:u64) -> Bound {
+    let word = words[i]
+    let next = if i+1 < words.len() { words[i+1].clone() } else { "" }
+    if word.starts_with("$") {
+        let raw = word[1..word.len()]
+        if bound_digits(raw) { return Bound { unit:"$", value:std.num.parse_u64(raw) ?? 0, label:word.clone() } }
+        return Bound {}
+    }
+    for unit in ["kg","gb","tb","min","seats","am","pm"] {
+        let detached = next == unit
+        if !detached && !word.ends_with(unit) { continue }
+        let end = if detached { word.len() } else { word.len()-unit.len() }
+        let raw = word[0..end].clone()
+        let label = "$raw$unit"
+        if unit == "am" || unit == "pm" {
+            let parts = raw.split(":")
+            if parts.is_empty() || parts.len()>2 || !bound_digits(parts[0]) || parts[0].len()>2 { continue }
+            let hour = std.num.parse_u64(parts[0]) ?? 0
+            if hour == 0 || hour > 12 { continue }
+            let minute:u64 = 0
+            if parts.len()==2 {
+                if parts[1].len()!=2 || !bound_digits(parts[1]) { continue }
+                minute = std.num.parse_u64(parts[1]) ?? 60
+                if minute >= 60 { continue }
+            }
+            let offset:u64 = if unit=="pm" { 720 } else { 0 }
+            return Bound { unit:"clock", value:(hour%12)*60+minute+offset, label }
+        }
+        if bound_digits(raw) { return Bound { unit:unit.clone(), value:std.num.parse_u64(raw) ?? 0, label } }
+    }
+    Bound {}
+}
+
+priv fn goal_bound(goal:str) -> Bound {
+    let words = bound_words(goal)
+    let result = Bound {}
+    if words.contains("not") || words.contains("or") || words.contains("then") || goal.contains(". ") { return result }
+    for i in 0..words.len() {
+        let q = quantity(words,i)
+        if q.unit.is_empty() { continue }
+        if !result.unit.is_empty() || i == 0 { return Bound {} }
+        let prev = words[i-1]
+        let at = i>=2 && words[i-2]=="at"
+        let op = if prev=="before" && q.unit=="clock" { "<" }
+            else if prev=="after" && q.unit=="clock" { ">" }
+            else if prev=="under" && q.unit!="clock" { "<" }
+            else if prev=="over" && q.unit!="clock" { ">" }
+            else if (at && prev=="least") || (prev=="carries" && q.unit=="kg") { ">=" }
+            else if at && prev=="most" { "<=" }
+            else { "" }
+        result = q
+        result.op = op
+    }
+    result.stock = words.contains("available") && !words.contains("unavailable")
+    result
+}
+
+priv fn constraint_note(rule:Bound, name:str) -> str {
+    if name.len()>1024 || (rule.op.is_empty() && !rule.stock) { return "" }
+    let words = bound_words(name)
+    for token in ["not","or","to","from","up","under","over","least","most"] {
+        if words.contains(token) { return "" }
+    }
+    if rule.stock && !words.contains("available") {
+        for i in 0..words.len() {
+            if words[i]=="unavailable" || (i>0 && words[i-1]=="sold" && words[i]=="out") || (i>=2 && words[i-2]=="out" && words[i-1]=="of" && words[i]=="stock") {
+                return " [exclude: unavailable]"
+            }
+        }
+    }
+    if rule.op.is_empty() { return "" }
+    let found = Bound {}
+    for i in 0..words.len() {
+        let q = quantity(words,i)
+        if q.unit != rule.unit { continue }
+        if !found.unit.is_empty() { return "" }
+        found = q
+    }
+    if found.unit.is_empty() { return "" }
+    let pass = match rule.op {
+        "<" => found.value < rule.value,
+        ">" => found.value > rule.value,
+        "<=" => found.value <= rule.value,
+        ">=" => found.value >= rule.value,
+        _ => true,
+    }
+    if pass { return "" }
+    " [exclude: need ${rule.op}${rule.label}]"
+}

@@ -37,6 +37,7 @@ try:
     for name, arguments in [
         ("observe", {"adaptive": True, "budget": 63}),
         ("observe", {"goal": "Test"}),
+        ("observe", {"adaptive": True, "constraints": True}),
         ("observe", {"since": 0}),
         ("at", {"revision": 1, "action": "eval", "selector": "@e1"}),
         ("at", {"revision": 1, "action": "click", "selector": "button"}),
@@ -65,6 +66,9 @@ try:
         assert update["revision"] != view["revision"]
         assert invoke("at", revision=view["revision"], action="click", selector="@e1")["isError"]
         adaptive = invoke("observe", interactive=True, adaptive=True, goal="Test", budget=256)["structuredContent"]["response"]["data"]
+        subprocess.check_call([exe, "eval", "document.body.innerHTML='<button>800kg van</button>';true"])
+        flagged = invoke("observe", interactive=True, adaptive=True, constraints=True, goal="at least 900kg")
+        assert "[exclude: need >=900kg]" in flagged["structuredContent"]["response"]["data"]["context"]
         assert "Test" in adaptive["context"] and adaptive["selection"]["budget"] == 256
     print(f"MCP initialization, {len(tools)} schemas, validation and ping passed")
 finally:

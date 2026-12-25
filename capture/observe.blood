@@ -68,6 +68,14 @@ priv fn observation_reply(raw: str, params: std.json.Value, mut events: Events) 
     }
     let keep = raw.len() <= 8388608 && next.body.len() <= 1048576
     let parent: u64 = if kind == "full" { 0 } else { since }
+    if (params.get("constraints") ?? params).as_bool() ?? false {
+        let rule = goal_bound(field(params,"goal"))
+        for i in 0..out.context.len() {
+            if !out.context[i].action { continue }
+            let note = constraint_note(rule,out.context[i].name)
+            out.context[i].line.push(note)
+        }
+    }
     let extra = if budget > 0 { context_json(out.context,field(params,"goal"),budget,next.body) } else { "" }
     let answer = "{\"kind\":\"$kind\",\"base\":$parent,\"revision\":${next.revision},\"snapshot\":${std.json.encode(text)},\"patch\":$patch,\"nodes\":${next.nodes.len()},\"reused\":${next.reused},\"cached\":$keep$extra}"
     if keep { events.observation = move next }
@@ -80,6 +88,7 @@ priv fn observe(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.
     let since: u64 = 0
     let json = false
     let adaptive = false
+    let constraints = false
     let goal = ""
     let budget:u64 = 0
     let i:u64 = 1
@@ -88,6 +97,7 @@ priv fn observe(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.
         i += 1
         if flag == "--json" { json = true }
         else if flag == "--adaptive" && !adaptive { adaptive = true }
+        else if flag == "--constraints" && !constraints { constraints = true }
         else if flag == "--goal" && i < a.len() && goal.is_empty() {
             if a[i].trim().is_empty() || a[i].len() > 4096 || a[i].starts_with("--") { return error("expected a goal of up to 4096 bytes") }
             goal = a[i].clone()
@@ -114,6 +124,7 @@ priv fn observe(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.
             i += 1
         } else { return error("unknown or incomplete observation option") }
     }
+    if constraints && goal.is_empty() { return error("--constraints requires --adaptive and --goal") }
     if !adaptive && (budget > 0 || !goal.is_empty()) { return error("--goal and --budget require --adaptive") }
     if adaptive && budget == 0 { budget = 1200 }
     let root = ax_root(port,id,opts)?
@@ -121,7 +132,7 @@ priv fn observe(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.
     let obj = std.json.encode(root)
     defer { let _ = cdp(port,id,"Runtime.releaseObject","{\"objectId\":$obj}") ?? "" }
     let config = std.json.encode(std.json.encode(opts))
-    let hint = if adaptive { ",\"goal\":${std.json.encode(goal)},\"budget\":$budget" } else { "" }
+    let hint = if adaptive { ",\"goal\":${std.json.encode(goal)},\"budget\":$budget,\"constraints\":$constraints" } else { "" }
     let raw = cdp(port,id,"Retina.observe","{\"objectId\":$obj,\"config\":$config,\"since\":$since$hint}")?
     let doc = std.json.Doc.parse(raw) ?? return error("invalid observation")
     let key = doc.root().get("revision") ?? return error("observation unavailable or too large")

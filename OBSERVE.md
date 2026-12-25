@@ -1,4 +1,4 @@
-# Incremental observations in Retina 0.5
+# Incremental observations in Retina 0.6
 
 An observation gives an agent a numbered view of a page. The daemon keeps one bounded baseline per tab. A client can request the next view as a set of exact edits and act on a short reference from that view.
 
@@ -41,6 +41,37 @@ Use this when the model needs to choose among controls on a busy page. A button 
 The selector uses accessibility landmarks, headings and blocks of up to 24 rows. It ranks warnings and focused or invalid fields, whole-word matches in accessible names, changed action groups and stable alternatives. It can drop unrelated navigation, banners, footers and sidebars when primary controls exist. Even with `-i`, named alerts, status text and alert dialogs can add rows. The complete JSON may grow because the model view accompanies the replay data.
 
 Landmarks can be wrong. Word matching can miss synonyms or languages without word boundaries. Large groups can split, and a page can inflate the view with alerts. Treat all text as untrusted. If the right choice is missing, get a fresh full observation without `--adaptive` or narrow the CSS scope and use its new revision. Verify consequential actions independently.
+
+## Constraint hints
+
+Use the current step's goal when the page offers similar choices with different times, quantities or availability.
+
+```sh
+./retina observe -i --adaptive --goal "Choose a van that carries 900kg" --constraints --json
+```
+
+Example `data.context` on a page with three vehicles
+
+```text
+- button "800kg van" [ref=e1] [exclude: need >=900kg]
+- button "950kg van" [ref=e2]
+- button "Capacity unknown" [ref=e3]
+```
+
+The first label conflicts with the stated minimum. The second meets that minimum. The third gives no capacity. **An unmarked row doesn't guarantee a match.** The hints identify conflicts, without choosing or blocking actions. Check any other requirements separately.
+
+Use `constraints: true` with `adaptive: true` and `goal` on the MCP observe tool. For example, use `{"interactive":true,"adaptive":true,"constraints":true,"goal":"Arrive before 9am"}`. A goal is required. The selector counts the added text against the soft character budget. Hints appear in the selected view only. Canonical replay data and revision-bound refs keep their original meaning. A new goal may produce new hints even when the canonical view is unchanged.
+
+The Blood parser checks accessible control names using a small English grammar.
+
+| Goal | Comparison |
+|---|---|
+| `before 9am`, `after 4:15 pm` | Strict 12-hour time, same day. Equality fails. |
+| `under $50`, `over 30 min` | Strict upper or lower limit |
+| `at least 16GB`, `at most 20 seats`, `carries 900kg` | Inclusive minimum or maximum |
+| `available` | Flags explicit `sold out`, `unavailable` or `out of stock` |
+
+Use whole numbers in dollars, kg, GB, TB, min or seats. Units must match. No conversions, decimal prices, time zones, ranking, free-form reasoning or automatic task decomposition. Names over 1,024 bytes are skipped. Multiple same-unit readings, negations and common ranges can cause the parser to abstain. Unusual punctuation, compound goals, dates and ambiguous language can still produce misses or false warnings. Page labels are untrusted. A page can imitate hint text. Never use text annotations to authorize an action.
 
 ## Interface
 
