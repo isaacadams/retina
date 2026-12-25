@@ -1,0 +1,52 @@
+profile retina.main  cpu=intel-f6m207-kvm  mode=release  def=19e7f286  std=default (ok)  ck=0xc81b433f1b1f2ef3
+run (med of 2 +1w): wall 13.28ms  instrumentation rss 2.9MiB  text 2.2MiB  stripped 2.6MiB  load 3.36/5
+pmu: insns n/a  cycles n/a  ipc n/a  br-miss n/a  l1d n/a  dtlb n/a  llc n/a
+stalls & mem: fe n/a  be n/a  stlf n/a  allocs 117  buf-copies 9  regime=UNKNOWN
+
+STATIC FUNCTIONS (top 2 of 15, objdump=/usr/bin/objdump)
+  5500B  vec=32B  frame=248B  spills=138  traps=42 avx2=14  std.json.doc_enc_raw
+  9877B  vec=32B  frame=824B  spills=347  traps=38 avx2=68  std.json.doc_spill_loop
+
+FINDINGS (15 total, 95 objects)
+ 1. LoopTrap std.json.doc_enc_raw (std/json/encode.blood) count=42: __blood_trap_bounds_check (bir_checked=6)
+    fix: slice src[start..end] once before loop or add requires bound
+ 2. LoopTrap std.json.doc_spill_loop (std/json/doc/parse.blood) count=38: __blood_trap_integer_overflow (bir_checked=32)
+    fix: slice src[start..end] once before loop or add requires bound
+ 3. LoopTrap image.png_finish_direct_into (.blood/pkgs/6e666691341a1532843ef5886159b703fc119ce0335d5c1684ff2fca79112ba9/png.blood) count=34: __blood_trap_bounds (bir_checked=0)
+    fix: slice src[start..end] once before loop or add requires bound
+ 4. LoopTrap image.png.encode_photo_stream (.blood/pkgs/6e666691341a1532843ef5886159b703fc119ce0335d5c1684ff2fca79112ba9/png/encode.blood) count=33: __blood_trap_integer_overflow (bir_checked=14)
+    fix: slice src[start..end] once before loop or add requires bound
+  ... (+11 more; pass --json for full list)
+ALLOC: allocs 117  bytes 16.8KiB (146.6 B/alloc)  buf-copies 9  runtime-sites=15  static-relocs=15
+RUNTIME ALLOC SITES (15):
+  2.5KiB  6x  elem=1B  std.bytes.Bytes.grow (std/bytes.blood:193)
+  2.2KiB  2x  elem=1B  std.bytes.to_str (std/bytes.blood:2248)  <- std.text.from_utf8_lossy  [via retina_retina.message_d3fdec1883e7939b0c3e8a8eee752e8164a167dbf2]
+  784B  2x  elem=56B  std.try_push_leaf_inline (std/json/dom.blood:285)  <- std.try_push_leaf
+  776B  1x  elem=192B  retina:retina.ax_nodes (capture/snapshot.blood:71)  <- retina_retina.ax_nodes
+  712B  5x  elem=1B  retina:retina.cdp#ca37c2296cdd6c0632c4558eae5100d0deaf310fbc16453a5badb2a93dcfaca6 (main.blood:67)  <- retina_retina.cdp_ca37c2296cdd6c0632c4558eae5100d0deaf310fbc1645
+  712B  5x  elem=1B  std.Show_for_str#2c2224ca52f920926c2c01036be5a35c0da52c0a2e82a164ea0dfb5fa36777de (std/core.blood:47)  <- retina_retina.call_socket_6e8469abc3a95976720cb729cb3e8c82cbc692
+  504B  7x  elem=1B  std.Show_for_str#2c2224ca52f920926c2c01036be5a35c0da52c0a2e82a164ea0dfb5fa36777de (std/core.blood:47)  <- retina_retina.sock_4eb5071541c795d25ad8b226b355c3a342fd12d957c04
+  448B  7x  elem=1B  std.push_u64_large (std/text/fmt.blood:145)  <- std.text.push_u64
+  408B  3x  elem=24B  std.finish_object_into (std/json/dom.blood:431)  <- std.push_elem_slow
+  392B  1x  elem=56B  clone<Buf_Value>
+  392B  1x  elem=56B  clone<Buf_Value> (/workspace/retina/actions/selectors.blood:106)  <- std.json.Value.get  [via retina_retina.act_selected_object_4ac355ae3d678d361934287fcd1137]
+  392B  1x  elem=24B  std.map_init_first#7f97d3de02119a90a4ed20bff31f379f4a3777b52e72bc087a9b371e5483b185 (std/map.blood:140)  <- std.map_init_first_7f97d3de02119a90a4ed20bff31f379f4a3777b52e72b
+  368B  3x  elem=1B  std.Show_for_str#2c2224ca52f920926c2c01036be5a35c0da52c0a2e82a164ea0dfb5fa36777de (std/core.blood:47)  <- retina_retina.snapshot_command_1223be291a7859d033688527dc4562492
+  320B  5x  elem=1B  retina:retina.cdp#ca37c2296cdd6c0632c4558eae5100d0deaf310fbc16453a5badb2a93dcfaca6 (main.blood:65)  <- retina_retina.cdp_ca37c2296cdd6c0632c4558eae5100d0deaf310fbc1645
+  312B  3x  elem=24B  retina:retina.ax_nodes (capture/snapshot.blood:66)  <- retina_retina.ax_nodes
+STATIC ALLOC RELOCS (15):
+  retina.wrapped (alloc=13 copy=1, blood$std.rt.buf_grow_val$ae3f04db7e34f36cb67e724ebf31c03f)
+  std.linux_fork_exec_in_dir (alloc=14 copy=0, blood$std.rt.buf_regrow_u8_val$4ef43770e626996a578fa49f8855c20c)
+  image.png.encode_photo_stream (alloc=12 copy=0, blood$std.rt.buf_alloc_zeroed_buf$abc312a671222604d2557c743369c5d1)
+  std.push_objects_tmpl_run (alloc=9 copy=3, blood$std.rt.buf_grow_val$ae3f04db7e34f36cb67e724ebf31c03f)
+  retina.state_commands (alloc=11 copy=0, blood$std.rt.buf_grow_val$ae3f04db7e34f36cb67e724ebf31c03f)
+  retina.act_interact (alloc=10 copy=0, blood$std.rt.buf_grow_val$ae3f04db7e34f36cb67e724ebf31c03f)
+  retina.act_interact (alloc=10 copy=0, blood$std.rt.buf_grow_val$ae3f04db7e34f36cb67e724ebf31c03f)
+  retina.cookie_command (alloc=10 copy=0, blood$std.rt.buf_grow_val$ae3f04db7e34f36cb67e724ebf31c03f)
+  std.compress.deflate.emit_stored (alloc=10 copy=0, blood$std.rt.buf_grow_val$ae3f04db7e34f36cb67e724ebf31c03f)
+  image.png.HuffScratch.new (alloc=9 copy=0, blood$std.rt.buf_alloc_zeroed_buf$abc312a671222604d2557c743369c5d1)
+  std.json.doc_node_to_value (alloc=8 copy=1, blood$std.rt.buf_grow_val$ae3f04db7e34f36cb67e724ebf31c03f)
+  std.split_single_byte (alloc=5 copy=4, blood$std.rt.buf_regrow_u8_val$4ef43770e626996a578fa49f8855c20c)
+  image.jpeg.read_frame (alloc=8 copy=0, blood$std.rt.buf_grow_val_aligned$a17b9a2661b35ba2a7512bb800ae6f5b)
+  retina.Json_for_HarRow (alloc=0 copy=8, blood$std.rt.str_copy_bytes$3df0532b986f1216a8fed06aa9e29db4)
+  std.map_init_first (alloc=8 copy=0, blood$std.rt.buf_regrow_u8_val$4ef43770e626996a578fa49f8855c20c)

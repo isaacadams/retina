@@ -1,5 +1,7 @@
 # Retina 0.3.0 audit follow-up
 
+[Benchmark results](benchmarks/README.md) include the original binary, the integrated candidate and a separate three-way comparison of scoped capture. All seven Blood unit tests and the disposable Chromium suite passed. Lint reported no Retina advisories. Dependency advisories remain.
+
 The 0.2.0 audit used High, Medium and cleanup labels. The table maps the requested priorities to those findings. The [compatibility matrix](PARITY.md) tracks broader agent-browser functionality separately.
 
 | Priority | Change | Evidence and limit |

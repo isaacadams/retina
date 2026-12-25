@@ -1,4 +1,5 @@
 """Paired browser agent tasks. Only the harness needs Python."""
+import itertools
 import argparse, json, os, random, re, subprocess, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -79,9 +80,10 @@ def trial(run,tool,idx,url,normalize):
         error=error,seconds=elapsed,inference_seconds=elapsed_model,turns=turns,
         **{k:sum(x[k] for x in turns) for k in ('input','output','total')})
 
-def main(page=Page,attempt=trial,count=8):
+def main(page=Page,attempt=trial,count=8,benchmark=None):
     ap=argparse.ArgumentParser()
     ap.add_argument('retina');ap.add_argument('reference');ap.add_argument('--no-sandbox',action='store_true')
+    ap.add_argument('--baseline')
     ap.add_argument('--normalize',action='store_true')
     ap.add_argument('--test',action='store_true')
     args=ap.parse_args()
@@ -100,20 +102,32 @@ def main(page=Page,attempt=trial,count=8):
                env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             browsers.append(p)
             f=work/'profile/DevToolsActivePort'
-            for _ in range(200):
-                if f.exists():break
+            for _ in range(600):
+                if p.poll() is not None:
+                    raise RuntimeError(f"{tool} fixture browser exited during startup")
+                lines=f.read_text().splitlines() if f.exists() else []
+                if len(lines)>=2 and lines[0].isdigit():
+                    port=lines[0]
+                    break
                 time.sleep(.05)
-            port=f.read_text().splitlines()[0]
+            else:
+                raise TimeoutError(f"{tool} fixture did not publish a CDP port")
             def run(*cmd):
                 return subprocess.check_output([exe,'--cdp',port,*cmd],env=env,timeout=35,text=True).strip()
             runners[tool]=run
             run('open',url+'0');run('snapshot','-i');run('click','@e1');run('get','title')
         try:
             setup('Retina',args.retina);setup('agent-browser',args.reference)
+            if args.baseline: setup('Previous',args.baseline)
+            if benchmark is not None: return benchmark(runners, url)
             ask('Reply only with @e1.')
-            orders=[0,1]*(count//2);random.Random(91).shuffle(orders)
+            permutations=list(itertools.permutations(runners))
+            orders=(permutations*count)[:count]
+            if len(runners)==3 and count==8:
+                orders[-1]=permutations[3]
+            random.Random(91).shuffle(orders)
             for i,order in enumerate(orders):
-                for tool in list(runners)[::1-2*order]:
+                for tool in order:
                     print(json.dumps(attempt(runners[tool],tool,i,url,args.normalize)),flush=True)
                 if args.test:break
         finally:

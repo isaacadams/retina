@@ -1,4 +1,5 @@
-"""Local review probes for Retina 0.2.0. No external sites or saved sessions."""
+"""Local review probes for both Retina builds. No external sites or saved sessions."""
+import re
 import errno
 import json
 import os
@@ -10,7 +11,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-exe = Path(__file__).resolve().parents[1] / "retina"
+exe = Path(os.getenv("REVIEW_BIN", Path(__file__).resolve().parents[1] / "retina")).resolve()
 
 
 def run(*args, stdin="", check=True):
@@ -39,7 +40,7 @@ def sample():
             for k in rng.sample(list(series), len(series)):
                 result = run(*series[k])
                 if k == "snapshot":
-                    assert result["output"] == '- button "Save" [ref=e1]', result
+                    assert re.sub(r"ref=e\d+", "ref=e1", result["output"]) == '- button "Save" [ref=e1]', result
                 if i:
                     rows[k].append(result["ms"])
         data[size] = {k: dict(median_ms=statistics.median(v), samples_ms=v)
@@ -77,7 +78,8 @@ with scratch() as root:
         run("eval", """document.body.innerHTML='<button>Cancel</button><button>Save</button>';
             document.body.onclick=e=>document.title=e.target.textContent;true""")
         results["snapshot_after"] = run("snapshot", "-i")
-        run("click", "@e1")
+        ref = re.search(r"ref=(e\d+)", results["snapshot_before"]["output"])[1]
+        results["old_click"] = run("click", "@"+ref, check=False)
         results["old_reference_target"] = run("get", "title")
         results["invalid_readiness"] = run("open", "about:blank", "--wait-until", "typo", check=False)
         results["late_condition"] = run("wait", "--fn", "new Promise(r=>setTimeout(()=>r(true),300))",

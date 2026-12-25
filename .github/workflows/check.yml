@@ -35,3 +35,4 @@ jobs:
           python3 benchmarks/report.py control.jsonl
           python3 benchmarks/report.py forms.jsonl
           python3 benchmarks/report.py forms-pilot.jsonl
+          python3 benchmarks/compare.py

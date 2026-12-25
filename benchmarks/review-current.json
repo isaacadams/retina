@@ -1,0 +1,214 @@
+{
+  "profile": {
+    "0": {
+      "title": {
+        "median_ms": 9.994,
+        "samples_ms": [
+          19.46,
+          10.521,
+          8.658,
+          12.598,
+          10.838,
+          6.735,
+          10.756,
+          7.002,
+          9.994,
+          6.389,
+          5.763
+        ]
+      },
+      "json_title": {
+        "median_ms": 12.275,
+        "samples_ms": [
+          13.277,
+          14.006,
+          13.176,
+          12.654,
+          12.275,
+          14.171,
+          6.143,
+          11.266,
+          6.447,
+          8.142,
+          10.691
+        ]
+      },
+      "snapshot": {
+        "median_ms": 22.736,
+        "samples_ms": [
+          47.104,
+          21.44,
+          18.957,
+          26.907,
+          23.295,
+          32.283,
+          20.277,
+          18.982,
+          22.456,
+          22.736,
+          32.839
+        ]
+      }
+    },
+    "500": {
+      "title": {
+        "median_ms": 7.455,
+        "samples_ms": [
+          6.099,
+          6.398,
+          7.455,
+          5.878,
+          8.485,
+          4.99,
+          12.973,
+          5.69,
+          9.163,
+          13.271,
+          21.268
+        ]
+      },
+      "json_title": {
+        "median_ms": 7.776,
+        "samples_ms": [
+          6.101,
+          4.91,
+          7.776,
+          8.691,
+          10.399,
+          5.795,
+          6.793,
+          8.639,
+          8.417,
+          5.283,
+          17.514
+        ]
+      },
+      "snapshot": {
+        "median_ms": 23.145,
+        "samples_ms": [
+          25.608,
+          15.782,
+          25.181,
+          23.145,
+          17.505,
+          21.105,
+          26.615,
+          12.486,
+          19.647,
+          39.467,
+          145.631
+        ]
+      }
+    },
+    "2000": {
+      "title": {
+        "median_ms": 6.846,
+        "samples_ms": [
+          11.274,
+          15.834,
+          14.292,
+          6.875,
+          6.846,
+          9.241,
+          5.741,
+          6.839,
+          6.327,
+          2.946,
+          4.512
+        ]
+      },
+      "json_title": {
+        "median_ms": 7.0,
+        "samples_ms": [
+          7.0,
+          13.332,
+          13.738,
+          6.727,
+          10.566,
+          5.667,
+          4.465,
+          5.656,
+          8.247,
+          7.741,
+          4.701
+        ]
+      },
+      "snapshot": {
+        "median_ms": 14.439,
+        "samples_ms": [
+          14.439,
+          10.064,
+          26.641,
+          30.339,
+          21.809,
+          33.727,
+          10.706,
+          8.395,
+          10.854,
+          16.092,
+          11.139
+        ]
+      }
+    }
+  },
+  "snapshot_before": {
+    "status": 0,
+    "output": "- button \"Save\" [ref=e4]",
+    "error": "",
+    "ms": 13.646
+  },
+  "snapshot_after": {
+    "status": 0,
+    "output": "- button \"Cancel\" [ref=e5]\n- button \"Save\" [ref=e6]",
+    "error": "",
+    "ms": 21.864
+  },
+  "old_click": {
+    "status": 1,
+    "output": "",
+    "error": "retina: element unavailable, ambiguous, disabled or covered",
+    "ms": 2.534
+  },
+  "old_reference_target": {
+    "status": 0,
+    "output": "",
+    "error": "",
+    "ms": 4.327
+  },
+  "invalid_readiness": {
+    "status": 1,
+    "output": "",
+    "error": "retina: expected URL [--wait-until load|domcontentloaded]",
+    "ms": 2.226
+  },
+  "late_condition": {
+    "status": 1,
+    "output": "",
+    "error": "retina: wait timed out",
+    "ms": 54.347
+  },
+  "plain_stdin": {
+    "status": 0,
+    "output": "42",
+    "error": "",
+    "ms": 5.379
+  },
+  "json_stdin": {
+    "status": 0,
+    "output": "{\"data\":{\"result\":42},\"success\":true,\"error\":null}",
+    "error": "",
+    "ms": 4.019
+  },
+  "ignored_session_subcommand": {
+    "status": 1,
+    "output": "",
+    "error": "retina: expected session [list]",
+    "ms": 2.347
+  },
+  "ignored_tab_argument": {
+    "status": 1,
+    "output": "",
+    "error": "retina: invalid tab arguments",
+    "ms": 6.605
+  }
+}

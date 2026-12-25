@@ -1,0 +1,214 @@
+{
+  "profile": {
+    "0": {
+      "title": {
+        "median_ms": 8.643,
+        "samples_ms": [
+          16.517,
+          12.283,
+          24.149,
+          9.817,
+          8.643,
+          6.758,
+          4.678,
+          8.909,
+          6.344,
+          5.817,
+          4.432
+        ]
+      },
+      "json_title": {
+        "median_ms": 12.862,
+        "samples_ms": [
+          12.862,
+          18.095,
+          26.054,
+          13.924,
+          27.22,
+          9.967,
+          11.327,
+          9.395,
+          18.246,
+          10.503,
+          9.009
+        ]
+      },
+      "snapshot": {
+        "median_ms": 25.51,
+        "samples_ms": [
+          47.443,
+          32.415,
+          22.996,
+          35.252,
+          37.774,
+          33.631,
+          16.724,
+          18.967,
+          19.532,
+          19.543,
+          25.51
+        ]
+      }
+    },
+    "500": {
+      "title": {
+        "median_ms": 7.75,
+        "samples_ms": [
+          8.007,
+          16.568,
+          4.927,
+          7.75,
+          4.276,
+          5.481,
+          7.866,
+          12.525,
+          6.46,
+          10.157,
+          4.278
+        ]
+      },
+      "json_title": {
+        "median_ms": 9.48,
+        "samples_ms": [
+          13.328,
+          7.88,
+          8.043,
+          7.939,
+          11.207,
+          13.894,
+          9.101,
+          13.382,
+          6.292,
+          12.167,
+          9.48
+        ]
+      },
+      "snapshot": {
+        "median_ms": 91.275,
+        "samples_ms": [
+          89.588,
+          178.317,
+          101.275,
+          81.091,
+          157.422,
+          90.562,
+          88.957,
+          89.174,
+          91.275,
+          119.379,
+          96.608
+        ]
+      }
+    },
+    "2000": {
+      "title": {
+        "median_ms": 6.975,
+        "samples_ms": [
+          3.375,
+          8.108,
+          6.975,
+          9.666,
+          7.62,
+          9.413,
+          18.241,
+          5.537,
+          6.783,
+          4.722,
+          5.975
+        ]
+      },
+      "json_title": {
+        "median_ms": 9.94,
+        "samples_ms": [
+          9.94,
+          15.069,
+          8.356,
+          10.075,
+          8.287,
+          7.617,
+          11.723,
+          8.068,
+          11.561,
+          11.753,
+          8.019
+        ]
+      },
+      "snapshot": {
+        "median_ms": 294.099,
+        "samples_ms": [
+          267.247,
+          450.299,
+          288.213,
+          274.216,
+          301.669,
+          411.771,
+          351.468,
+          424.67,
+          294.099,
+          291.34,
+          277.444
+        ]
+      }
+    }
+  },
+  "snapshot_before": {
+    "status": 0,
+    "output": "- button \"Save\" [ref=e1]",
+    "error": "",
+    "ms": 17.109
+  },
+  "snapshot_after": {
+    "status": 0,
+    "output": "- button \"Cancel\" [ref=e1]\n- button \"Save\" [ref=e2]",
+    "error": "",
+    "ms": 13.604
+  },
+  "old_click": {
+    "status": 0,
+    "output": "",
+    "error": "",
+    "ms": 27.4
+  },
+  "old_reference_target": {
+    "status": 0,
+    "output": "Cancel",
+    "error": "",
+    "ms": 4.473
+  },
+  "invalid_readiness": {
+    "status": 0,
+    "output": "\u2713 \n  about:blank",
+    "error": "",
+    "ms": 67.612
+  },
+  "late_condition": {
+    "status": 0,
+    "output": "",
+    "error": "",
+    "ms": 310.289
+  },
+  "plain_stdin": {
+    "status": 0,
+    "output": "42",
+    "error": "",
+    "ms": 4.801
+  },
+  "json_stdin": {
+    "status": 0,
+    "output": "{\"data\":{\"result\":\"undefined\"},\"success\":true,\"error\":null}",
+    "error": "",
+    "ms": 10.714
+  },
+  "ignored_session_subcommand": {
+    "status": 0,
+    "output": "default",
+    "error": "",
+    "ms": 2.679
+  },
+  "ignored_tab_argument": {
+    "status": 0,
+    "output": "\u2192 [0] about:blank - about:blank",
+    "error": "",
+    "ms": 3.487
+  }
+}
