@@ -153,7 +153,7 @@ priv fn har_entry(row: HarRow, extra: str) -> str {
     data
 }
 
-priv fn har_content(port: u16,id: str,row: HarRow,mode: str) -> str needs { std.sys.Poll,std.sys.Unix,std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock } fails { std.sys.IoError } {
+priv fn har_content(port: u16,id: str,row: HarRow,mode: str) -> str needs { std.sys.Poll,std.sys.Unix,std.sys.Env,std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
     if mode=="none" || !row.complete || row.size<=0 || row.size>2097152 { return "" }
     let textual = row.mime.starts_with("text/") || row.mime.contains("json") || row.mime.contains("javascript") || row.mime.contains("xml")
     if mode=="text" && !textual { return "" }
@@ -165,7 +165,7 @@ priv fn har_content(port: u16,id: str,row: HarRow,mode: str) -> str needs { std.
     ",\"text\":${body.encode()}$suffix"
 }
 
-priv fn har_command(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll,std.sys.Unix,std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
+priv fn har_command(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll,std.sys.Unix,std.sys.Env,std.sys.Net,std.sys.Clock,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
     if a.len()>=3 && a[2]=="start" {
         let mode = "none"
         if a.len()==5 && a[3]=="--content" { mode=a[4].clone() }
@@ -212,10 +212,4 @@ priv fn har_command(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll,std.s
     if state_rpc(port,id,"Retina.harCommit","{}")?.is_empty() { return error("HAR saved but could not clear recording") }
     std.sys.Stdio.write_out("$path\n")?
     0
-}
-
-test "HAR strips URL credentials and parameters" {
-    assert har_url("https://name:pw@example.org/path?q=private#secret")=="https://example.org/path"
-    assert har_url("data:text/plain,secret").is_empty()
-    assert har_date(1234)=="1970-01-01T00:00:01.234Z"
 }

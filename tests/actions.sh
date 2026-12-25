@@ -75,6 +75,13 @@ reject click 'button:disabled'
 reject click span
 reject fill select abc
 reject press InvalidKey
+reject wait --fn true --state hidden
+reject wait --text
+reject wait --timeout 1 --timeout 2 span
+reject click --button none "#go"
+reject click --button left --button left "#go"
+reject find text Save --name typo click
+reject mouse down none
 r scroll down 120 >/dev/null
 expect true eval 'window.scrollY > 0'
 r scrollintoview '#city'

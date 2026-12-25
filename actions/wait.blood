@@ -1,0 +1,92 @@
+namespace retina
+
+priv fn act_wait(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let timeout = std.num.parse_u64(std.sys.Env.var("AGENT_BROWSER_DEFAULT_TIMEOUT") ?? "10000") ?? 10000
+    let state = "visible"
+    let args: Vec<str> = []
+    let has_state=false
+    let has_timeout=false
+    let i:u64 = 1
+    while i<a.len() {
+        if a[i]=="--timeout" || a[i]=="--state" {
+            if i+1>=a.len() { return error("missing wait option") }
+            if a[i]=="--timeout" {
+                if has_timeout { return error("duplicate timeout") }
+                has_timeout=true
+                timeout=std.num.parse_u64(a[i+1]) ?? return error("invalid timeout") }
+            else {
+                if has_state { return error("duplicate wait state") }
+                has_state=true
+                state=a[i+1].clone()
+            }
+            i+=2
+        } else { args.push(a[i].clone()); i+=1 }
+    }
+    if args.is_empty() || args.len()>2 || timeout>86400000 { return error("invalid wait") }
+    let cond = ""
+    let key = args[0]
+    if args.len()==1 {
+        if key.starts_with("--") || key.is_empty() { return error("missing wait operand") }
+        let duration: Option<u64> = try std.num.parse_u64(key)
+        if duration is .Some(ms) {
+            if has_state { return error("state requires a selector") }
+            if has_timeout && ms>timeout { return error("duration exceeds timeout") }
+            if ms>86400000 { return error("invalid wait duration") }
+            std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+            return 0
+        }
+        let target = "list(${std.json.encode(key)})"
+        cond = match state {
+            "visible" => "$target.some(visible)",
+            "attached" => "$target.length>0",
+            "hidden" => "!$target.some(visible)",
+            "detached" => "$target.length===0",
+            _ => return error("unknown wait state"),
+        }
+    } else {
+        if has_state || args[1].is_empty() { return error("invalid wait options") }
+        let q = std.json.encode(args[1])
+        if key=="--text" { cond="document.body?.innerText.includes($q)" }
+        else if key=="--fn" { cond="(${args[1]})" }
+        else if key=="--url" { cond = "new RegExp('^'+$q.split(/\\*+/).map(x=>RegExp.escape(x)).join('.*')+'$').test(location.href)" }
+        else if key=="--load" {
+            cond=match args[1] {
+                "load" => "document.readyState==='complete'",
+                "domcontentloaded" => "document.readyState!=='loading'",
+                "networkidle" => "document.readyState==='complete'",
+                _ => return error("invalid load state"),
+            }
+        } else { return error("invalid wait option") }
+    }
+    let selectors:Vec<str> = []
+    if args.len()==1 { selectors.push(key.clone()) }
+    let lookup=if args.len()==1 { LOOKUP } else { "" }
+    let network=key=="--load" && args[1]=="networkidle"
+    let end=std.sys.Clock.now()+timeout*1000000
+    loop {
+        let now=std.sys.Clock.now()
+        if now>=end { break }
+        let ms=(end-now+999999)/1000000
+        let js="(()=>{$lookup return ($cond)?'yes':'no'})()"
+        if key=="--fn" {
+            js="(async()=>{let timer;try{const expired=new Promise(resolve=>timer=setTimeout(()=>resolve(false),$ms));return await Promise.race([($cond),expired])?'yes':'no'}finally{clearTimeout(timer)}})()"
+        }
+        let result=act_eval(port,id,js,selectors,ms)?
+        if std.sys.Clock.now()>=end { break }
+        if result.is_empty() { return error("wait evaluation failed or stale reference") }
+        if result=="yes" {
+            if !network { return 0 }
+            let raw=cdp(port,id,"Retina.idle","{}")?
+            if std.sys.Clock.now()>=end { break }
+            let doc=std.json.Value.parse(raw) ?? return error("network idle unavailable")
+            let reply=doc.get("result") ?? return error("network idle unavailable")
+            let quiet=reply.get("idle") ?? return error("network idle unavailable")
+            if quiet.as_bool() ?? false { return 0 }
+        }
+        let updated=std.sys.Clock.now()
+        if updated>=end { break }
+        let nap=(end-updated+999999)/1000000
+        std.sys.Clock.sleep(std.time.millis(if nap>50 { 50 } else { nap.to_i64() }))
+    }
+    error("wait timed out")
+}

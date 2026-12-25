@@ -1,0 +1,53 @@
+namespace retina
+
+priv fn act_download(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock,std.sys.Stdio,std.sys.Fs } fails { std.sys.IoError } {
+    let click=a[0]=="download"
+    let args: Vec<str> = []
+    let timeout:u64=30000
+    let i:u64=if click { 1 } else { 2 }
+    let literal=false
+    while i<a.len() {
+        let arg=a[i]
+        i+=1
+        if !literal && arg=="--" { literal=true; continue }
+        if !literal && arg=="--timeout" && i<a.len() {
+            timeout=std.num.parse_u64(a[i]) ?? return error("invalid timeout")
+            i+=1
+        } else if !literal && arg.starts_with("--") { return error("invalid option") }
+        else { args.push(arg.clone()) }
+    }
+    if timeout>86400000 || (click && args.len()!=2) || (!click && args.len()>1) { return error("invalid download arguments") }
+    let rnd=std.sys.Random.bytes(16) ?? return error("cannot generate filename")
+    let root=std.sys.Fs.resolve(home())?
+    let token=std.hash.xxh64(rnd.view_of(),0)
+    let path=if args.is_empty() { "$root/download-$token" } else { args[args.len()-1].clone() }
+    if path.is_empty() || std.sys.Fs.exists(path)? { return error("expected a fresh output path") }
+    let dir="$root/.receiving-$token"
+    std.sys.Fs.create_dir_mode(dir,448)?
+    defer { std.sys.Fs.remove_tree(dir) ?? () }
+    let settings="{\"behavior\":\"allow\",\"downloadPath\":${std.json.encode(dir)}}"
+    if !act_cdp(port,id,"Page.setDownloadBehavior",settings)? { return error("cannot enable downloads") }
+    defer { act_cdp(port,id,"Page.setDownloadBehavior",r#"{"behavior":"default"}"#) ?? false }
+    if click && act_interact(port,id,["click","--",args[0].clone()])?!=0 { return 1 }
+    let end=std.sys.Clock.now()+timeout*1000000
+    while std.sys.Clock.now()<end {
+        for item in std.sys.Fs.list(dir)? {
+            if item.name.starts_with(".") || item.name.ends_with(".crdownload") || item.name.ends_with(".tmp") { continue }
+            let file=std.path.join(dir,item.name)
+            let data=std.sys.Fs.read_regular_bounded_nofollow(file,268435456)?
+            let fd=std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.CreateNew,384)?
+            std.sys.Fs.write_all(fd,data.view_of()) catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Fs.close(move fd) ?? ()
+                    std.sys.Fs.remove(path) ?? ()
+                    return error("cannot save download")
+                }
+            }
+            std.sys.Fs.close(move fd)?
+            std.sys.Stdio.write_out("$path\n")?
+            return 0
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    error("download timed out")
+}

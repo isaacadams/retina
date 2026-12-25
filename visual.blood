@@ -45,7 +45,7 @@ priv fn paint_diff(before: image.Image, after: image.Image, limit: f64, mut canv
     count
 }
 
-priv fn visual_png(port: u16,id: str,full: bool,selector: str) -> Vec<u8> needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn visual_png(port: u16,id: str,full: bool,selector: str) -> Vec<u8> needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let params = "{\"format\":\"png\",\"captureBeyondViewport\":true"
     if !append_clip(port,id,full,selector,mut params)? { return [] }
     params.push("}")
@@ -95,7 +95,8 @@ priv fn visual_diff(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, s
         let prior = ""
         for j in 2..4 {
             if navigate(port,id,["read",a[j].clone(),"--wait-until",mode.clone()])? != 0 { return error("could not open page") }
-            let tree = AxOutput { lines: [], refs: [], elements: [], legend: [] }
+            // Compare page content without document-specific reference IDs.
+            let tree = AxOutput { assign_refs: false, lines: [], refs: [], elements: [], legend: [] }
             if !collect_ax(port,id,options,mut tree)? { return error("snapshot failed") }
             let text = std.text.join(tree.lines,"\n")
             if j == 2 {
@@ -133,12 +134,4 @@ priv fn visual_diff(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, s
     let percent = std.text.fmt_f64_fixed(rate,4)
     std.sys.Stdio.write_out("$label ($percent% difference)\n  Diff image: $output\n  $count different / $pixels total pixels\n")?
     0
-}
-
-test "visual differences include size changes and preserve transparent pixels" {
-    let a = image.Image { w: 2, h: 1, pixels: [0,0,0,0,0,0,0,255] }
-    let b = image.Image { w: 3, h: 1, pixels: [255,255,255,0,255,255,255,255,0,0,0,255] }
-    let out = image.Image { w: 3, h: 1, pixels: Vec.filled(12,255) }
-    assert paint_diff(a,b,0.0,mut out) == 2
-    assert out.pixels[1] > 0 && out.pixels[5] == 0 && out.pixels[9] == 0
 }

@@ -6,9 +6,9 @@ The reference is the [0.45.1 CLI](https://www.npmjs.com/package/agent-browser/v/
 |---|---|---|
 | Sessions | Linux Chromium launch, loopback CDP port, named persistent profiles, connect, session list, managed close --all, init scripts, executable and browser args | Full crash recovery, remote transports, hosted providers, non-Linux launch, other engines and mobile |
 | Navigation | open/goto/navigate, reload, back/forward, read, pushstate | Exact readiness rules, Next.js routing, readable extraction and protocol variants |
-| Accessibility | Chromium AX tree, interactive, compact, depth, scope, URL and delta snapshots, JSON refs | Shadow DOM, persistent ref identity, document restoration, full accessibility audits |
+| Accessibility | Chromium AX tree, interactive, compact, depth, scope, URL and delta snapshots, JSON refs | Shadow DOM coverage, multi-match scopes, document restoration, full accessibility audits |
 | Inputs | Click, double click, hover, check, tap, drag, focus, fill, type, press, keyboard, mouse, scroll, select, upload, download | Full keyboard layouts, human pointer paths, locator retries, all upload/download modes |
-| Queries | get, is, find, wait and eval, including stdin | Exact selector engine, wait deadlines and network-idle semantics |
+| Queries | get, is, find, wait and eval, including stdin | Exact selector engine, waits across navigation, tracking requests started before attachment |
 | Capture | PNG, JPEG, full page, annotated and scoped images, PDF, snapshot and image diffs, URL comparison, native WebM, read-only WebSocket viewer | MP4, contact sheets, remote input, antialias handling, JPEG threshold, exact diff schema |
 | Contexts | Tab selection, new tabs and windows, same-process frames, dialogs | Stable tab IDs, nested and cross-process frames, prompt timing |
 | State | Cookies and current-origin import, local and session storage, named state save/load/show/list/rename/clear/clean, viewport, device presets, media, location, clipboard | Multi-origin restore, encrypted state, full device catalog, auth vault and credential providers |
@@ -19,18 +19,18 @@ The reference is the [0.45.1 CLI](https://www.npmjs.com/package/agent-browser/v/
 
 ## Work to prioritize
 
-1. **Prevent unintended actions and false successes.** Retire stale references, preserve stdin through JSON mode, honor deadlines and reject unsupported options before changing the browser. See the [engineering review](AUDIT.md) for reproductions.
-2. **Protect unattended sessions.** Add explicit origin limits, action confirmation and output boundaries. Require safe handling of state and headers across origins. Test interrupted close, failed restores, concurrent clients and browser restarts.
+1. **Broaden safety controls.** The [audit follow-up](AUDIT.md) covers daemon refs, JSON stdin, deadlines and origin isolation. User approval for consequential actions, domain policy and content boundaries remain host responsibilities.
+2. **Extend lifecycle coverage.** Exercise browser crashes during writes, recovery when an externally closed tab disappears and reattachment under concurrent load. State restore reports partial writes and does not roll them back.
 3. **Verify the client contract.** Run the same fixtures through both CLIs. Compare status, structured result types, errors, selected tab, resulting DOM and output files. Include unknown flags, literal operands, disabled controls, redirects, multiple frames and stale refs. The current AI runs exercise only a small subset.
 4. **Extend coverage by environment.** Certify each additional engine, operating system and provider separately. Record unavailable platforms as unverified. A Linux Chromium pass cannot establish mobile, hosted or cross-browser compatibility.
 
 ## Differences that affect migration
 
-| Upstream behavior or option | Retina 0.2.0 |
+| Upstream behavior or option | Retina 0.3.0 |
 |---|---|
-| `open` without a URL | Requires a URL. Use `open about:blank` to stage settings. |
-| Stable references across session snapshots | Reuses short numbers. Discard every old ref after a snapshot. |
-| `--json eval --stdin` | Loses stdin in the wrapper. Do not rely on its success flag. |
+| `open` without a URL | Opens about:blank. |
+| Stable references across session snapshots | Daemon-backed backend node IDs, scoped to the current target and frame. A scoped snapshot currently selects the first matching root. |
+| `--json eval --stdin` | Reads bounded stdin directly. Batch items reject `--stdin`. |
 | Session names with underscores or Unicode letters | ASCII letters, digits and hyphens only, up to 128 bytes. |
 | `--restore`, restore checks and autosave policy | Explicit named state files and persistent local profiles only. |
 | `--allowed-domains`, action policy, `confirm`, `deny`, `--content-boundaries`, `--max-output` | No equivalent enforced policy. Enforce restrictions in the host before granting browser access. |
@@ -45,6 +45,7 @@ This is a prioritized inventory based on the pinned CLI help, code inspection an
 
 Run `python3 tests/integration.py` after a release build. The fixtures require Chromium, Python 3, Bash and `file`. The tests create disposable profiles and use loopback servers. The CI-only switch `TEST_NO_SANDBOX=1` is for isolated runners with trusted fixtures. Keep sandboxing enabled on personal machines.
 
+- [Lifecycle](tests/lifecycle.py), [protocol](tests/protocol.py), [refs](tests/refs.py), [waits](tests/actions.wait.py) and [origin isolation](tests/isolation.py) cover the audit regressions.
 - [Navigation](tests/navigation.py) exercises history, profile launch, tabs and diagnostic artifacts.
 - [Interactions](tests/actions.sh) and [frames](tests/actions.frame.sh) check browser state, trusted event delivery, uploads and downloads.
 - [Capture](tests/capture.sh) checks AX text, refs, deltas, images, thresholds, PDF and visual diffs.

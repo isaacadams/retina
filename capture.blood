@@ -1,6 +1,6 @@
 namespace retina
 
-priv fn cap_eval(port: u16, id: str, expr: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn cap_eval(port: u16, id: str, expr: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let params = r#"{"returnByValue":true,"expression":"#
     params.push(std.json.encode(expr))
     params.push("}")
@@ -12,246 +12,6 @@ priv fn cap_eval(port: u16, id: str, expr: str) -> str needs { std.sys.Poll, std
     value.as_str() ?? ""
 }
 
-priv struct AxNode {
-    key: str
-    role: str
-    name: str
-    value: str
-    flags: Vec<str>
-    url: str
-    children: Vec<str>
-    index: u64
-    action: bool
-}
-
-@derive(std.Json)
-priv struct AxOptions {
-    interactive: bool = false
-    compact: bool = false
-    urls: bool = false
-    depth: u64 = 200
-    selector: str = ""
-}
-
-priv struct AxOutput {
-    lines: Vec<str>
-    refs: Vec<str>
-    elements: Vec<u64>
-    legend: Vec<str>
-}
-
-priv fn ax_action(role: str) -> bool {
-    match role {
-        "button" | "link" | "textbox" | "checkbox" | "radio" | "combobox" | "listbox" | "option" | "menuitem" | "menuitemcheckbox" | "menuitemradio" | "searchbox" | "slider" | "spinbutton" | "switch" | "tab" | "treeitem" | "heading" | "DisclosureTriangle" | "Iframe" | "ColorWell" | "Date" | "Time" => true,
-        _ => false,
-    }
-}
-
-priv fn ax_string(node: std.json.Cursor, key: str) -> str {
-    let sub = node.field(key) ?? return ""
-    sub.str_or("value","") ?? ""
-}
-
-// Match backend node IDs to light DOM preorder. Shadow trees and
-// CSS pseudo-elements are absent from document.querySelectorAll.
-priv fn dom_indexes(data: str, frame: str) -> Map<u64,u64> fails { std.json.Bad } {
-    let payload = std.json.Cursor.new(data).field("result")?
-    let documents = payload.field("documents")?
-    let chosen: u64 = 0
-    if !frame.is_empty() {
-        let iter = documents
-        let strings = payload.field("strings")?
-        while iter.next_elem()? is .Some(doc) {
-            let key = doc.field("frameId")?.as_u64()?
-            if strings.index(key)?.as_str()? == frame { break }
-            chosen += 1
-        }
-    }
-    let dom = documents.index(chosen)?.field("nodes")?
-    let excluded = Set.new<u64>()
-    for key in ["shadowRootType","pseudoType"] {
-        if (try dom.field(key)) is .Ok(extra) {
-            let skip = extra.field("index")?
-            while skip.next_elem()? is .Some(entry) { excluded.insert(entry.as_u64()?) }
-        }
-    }
-    let ids = dom.field("backendNodeId")?
-    let types = dom.field("nodeType")?
-    let indexes = Map.new<u64,u64>()
-    let pos: u64 = 0
-    while ids.next_elem()? is .Some(entry) {
-        let .Some(t) = types.next_elem()? else { break }
-        if t.as_u64()? == 1 && !excluded.contains(pos) {
-            let index = indexes.len()
-            indexes.insert(entry.as_u64()?,index)
-        }
-        pos += 1
-    }
-    indexes
-}
-
-priv fn ax_nodes(data: str, indexes: Map<u64,u64>) -> Vec<AxNode> fails { std.json.Bad } {
-    let items = std.json.Cursor.new(data).field("result")?.field("nodes")?
-    let nodes: Vec<AxNode> = []
-    while items.next_elem()? is .Some(item) {
-        let flags: Vec<str> = []
-        let url = ""
-        if (try item.field("properties")) is .Ok(properties) {
-            let p = properties
-            while p.next_elem()? is .Some(prop) {
-                let label = prop.str_or("name","")?
-                let field = prop.field("value")?.field("value") ?? continue
-                let val = field.as_str() ?? std.text.from_utf8_lossy(field.raw()?)
-                if label == "url" { url = val.clone() }
-                else if label == "level" || label == "checked" || label == "expanded" || label == "pressed" { flags.push("$label=$val") }
-                else if val == "true" && (label == "disabled" || label == "selected" || label == "required" || label == "readonly") { flags.push(label.clone()) }
-            }
-        }
-        let children: Vec<str> = []
-        if (try item.field("childIds")) is .Ok(list) {
-            let ids = list
-            while ids.next_elem()? is .Some(child) { children.push(child.as_str()?) }
-        }
-        let role = ax_string(item,"role")
-        let index = indexes.get(item.u64_or("backendDOMNodeId",0)?) ?? std.u64.MAX
-        let action = ax_action(role) && index != std.u64.MAX
-        nodes.push(AxNode { key: item.str_or("nodeId","")?, role: move role, name: ax_string(item,"name"), value: ax_string(item,"value"), flags: move flags, url: move url, children: move children, index, action })
-    }
-    nodes
-}
-
-priv fn ax_render(nodes: Vec<AxNode>, lookup: Map<str,u64>, pos: u64, options: AxOptions, depth: u64, hops: u64, mut out: AxOutput) {
-    if depth > options.depth || hops > 200 { return }
-    let n = nodes[pos]
-    let role = n.role
-    if role == "InlineTextBox" { return }
-    let skip = role == "RootWebArea" || role == "none" || role == "generic" || (options.interactive && !n.action)
-    let before = out.lines.len()
-    if !skip {
-        let line = ""
-        for i in 0..depth { line.push("  ") }
-        line.push("- $role")
-        if !n.name.is_empty() { line.push(" ${std.json.encode(n.name)}") }
-        let attrs = n.flags.clone()
-        if n.action {
-            out.elements.push(n.index)
-            let number = out.elements.len()
-            attrs.push("ref=e$number")
-            let entry = std.json.encode(n.name)
-            out.refs.push("\"e$number\":{\"name\":$entry,\"role\":${std.json.encode(role)}}")
-            out.legend.push("[$number] $role $entry")
-        }
-        if options.urls && role == "link" && !n.url.is_empty() { attrs.push("url=${n.url}") }
-        let joined = std.text.join(attrs,", ")
-        if !attrs.is_empty() { line.push(" [$joined]") }
-        if !n.value.is_empty() { line.push(": ${n.value}") }
-        out.lines.push(move line)
-    }
-    let next = if skip { depth } else { depth+1 }
-    for child in n.children {
-        let child_pos = lookup.get(child) ?? continue
-        if n.action && (nodes[child_pos].role == "StaticText" || role == "textbox") { continue }
-        ax_render(nodes,lookup,child_pos,options,next,hops+1,mut out)
-    }
-    if !skip && options.compact && !n.action && n.name.is_empty() && n.value.is_empty() && out.lines.len() == before + 1 { let _ = out.lines.pop() ?? "" }
-}
-
-priv fn collect_ax(port: u16, id: str, opts: AxOptions, mut out: AxOutput) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
-    let sel = std.json.encode(opts.selector)
-    let scope = cap_eval(port,id,"(()=>{const s=$sel;const all=[...document.querySelectorAll('*')];let root=s?(s.startsWith('@e')?window.__retina?.[Number(s.slice(2))-1]:document.querySelector(s)):[...document.querySelectorAll('[aria-modal=true]')].reverse().find(e=>{const r=e.getBoundingClientRect();return r.width&&r.height&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth&&e.checkVisibility({opacityProperty:true,visibilityProperty:true})});if(s&&!root)return '';window.__retinaPending=all;return String(root?all.indexOf(root)+1:0)})()")?
-    let root = std.num.parse_u64(scope) ?? return false
-    let frame = cap_eval(port,id,"window.__retinaFrameId||''")?
-    let params = if frame.is_empty() { "{}" } else { "{\"frameId\":${std.json.encode(frame)}}" }
-    let ax = cdp(port,id,"Accessibility.getFullAXTree",params)?
-    let dom = cdp(port,id,"DOMSnapshot.captureSnapshot",r#"{"computedStyles":[]}"#)?
-    let indexes = dom_indexes(dom,frame) ?? return false
-    let nodes = ax_nodes(ax,indexes) ?? return false
-    let lookup = Map.new<str,u64>()
-    let start = if root == 0 { 0 } else { std.u64.MAX }
-    for i in 0..nodes.len() {
-        lookup.insert(nodes[i].key.clone(),i)
-        if root != 0 && nodes[i].index == root-1 { start = i }
-    }
-    if start >= nodes.len() { return false }
-    ax_render(nodes,lookup,start,opts,0,0,mut out)
-    let indexes_js = std.json.encode(out.elements)
-    let count = indexes.len()
-    let installed = cap_eval(port,id,"(()=>{const all=window.__retinaPending;delete window.__retinaPending;const now=[...document.querySelectorAll('*')];if(!all||all.length!==$count||all.length!==now.length||all.some((e,i)=>e!==now[i]))return '';window.__retina=$indexes_js.map(i=>all[i]);return 'ok'})()")?
-    installed == "ok"
-}
-
-// A common prefix and suffix leave one contiguous edit, even when
-// multiple separate blocks changed. Memory is linear in input size.
-priv fn snapshot_diff(before: str, after: str) -> str {
-    if before == after { return "✓ No changes detected" }
-    let old = before.lines()
-    let new = after.lines()
-    let prefix: u64 = 0
-    while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] { prefix += 1 }
-    let end1 = old.len()
-    let end2 = new.len()
-    while end1 > prefix && end2 > prefix && old[end1-1] == new[end2-1] { end1 -= 1; end2 -= 1 }
-    let text = "--- before\n+++ after\n@@ -${prefix+1},${end1-prefix} +${prefix+1},${end2-prefix} @@\n"
-    for i in prefix..end1 { text.push("-${old[i]}\n") }
-    for i in prefix..end2 { text.push("+${new[i]}\n") }
-    text.push("${end2-prefix} additions, ${end1-prefix} removals, ${old.len()-end1+prefix} unchanged")
-    text
-}
-
-priv fn snapshot_command(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
-    let diff = a[0] == "diff"
-    let opts = AxOptions {}
-    let json = false
-    let delta = false
-    let full = false
-    let baseline = ""
-    let custom = false
-    let i: u64 = if diff { 2 } else { 1 }
-    while i < a.len() {
-        let flag = a[i]
-        i += 1
-        if flag == "--json" { json = true; continue }
-        if flag == "--full" && !diff { full = true; continue }
-        if flag == "--delta" && !diff { delta = true; continue }
-        if (flag == "--baseline" || flag == "-b") && diff && i < a.len() { baseline = a[i].clone(); i += 1; continue }
-        custom = true
-        if flag == "-i" || flag == "--interactive" { opts.interactive = true }
-        else if flag == "-c" || flag == "--compact" { opts.compact = true }
-        else if flag == "-u" || flag == "--urls" { opts.urls = true }
-        else if (flag == "-s" || flag == "--selector") && i < a.len() { opts.selector = a[i].clone(); i += 1 }
-        else if (flag == "-d" || flag == "--depth") && i < a.len() { opts.depth = std.num.parse_u64(a[i]) ?? return error("invalid depth"); i += 1 }
-        else { return error("invalid snapshot option $flag") }
-    }
-    let previous = ""
-    if !baseline.is_empty() {
-        let bytes = std.sys.Fs.read_regular_bounded_nofollow(baseline,16777216)?
-        previous = bytes.to_str() ?? return error("baseline must be UTF-8")
-        previous = previous.trim()
-    } else if diff || delta {
-        let saved = cap_eval(port,id,"window.__retinaOptions||''")?
-        if diff && saved.is_empty() { return error("no_baseline") }
-        if diff && !custom { opts = std.json.decode<AxOptions>(saved) ?? return error("invalid baseline") }
-        if saved == std.json.encode(opts) { previous = cap_eval(port,id,"window.__retinaSnapshot||''")? }
-        else if diff { return error("baseline_mismatch") }
-    }
-    let out = AxOutput { lines: [], refs: [], elements: [], legend: [] }
-    if !collect_ax(port,id,opts,mut out)? { return error("snapshot failed, check the selector and retry on a stable document") }
-    let body = std.text.join(out.lines,"\n")
-    if body.is_empty() { body = if opts.interactive { "(no interactive elements)" } else { "(empty page)" } }
-    let cfg = std.json.encode(std.json.encode(opts))
-    let content = std.json.encode(body)
-    let revision = cap_eval(port,id,"window.__retinaOptions=$cfg;window.__retinaSnapshot=$content;String(window.__retinaRevision=(Number(window.__retinaRevision)||0)+1)")?
-    let result = if delta && !full && previous == body { "unchanged (revision $revision)" }
-        else if diff || (delta && !full && !previous.is_empty()) { snapshot_diff(previous,body) }
-        else { body.clone() }
-    if json {
-        let origin = std.json.encode(cap_eval(port,id,"location.href")?)
-        let refs = std.text.join(out.refs,",")
-        std.sys.Stdio.write_out("{\"success\":true,\"data\":{\"snapshot\":${std.json.encode(result)},\"origin\":$origin,\"refs\":{$refs}},\"error\":null}\n")?
-    } else { std.sys.Stdio.write_out("$result\n")? }
-    0
-}
-
 priv fn capture_commands(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     if a[0] == "snapshot" || (a[0] == "diff" && a.len() > 1 && a[1] == "snapshot") { return snapshot_command(port,id,a)? }
     if a[0] == "screenshot" || a[0] == "pdf" { return save_capture(port,id,a)? }
@@ -260,7 +20,7 @@ priv fn capture_commands(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Po
 
 // Bounds are browser-controlled data. Decode numeric fields before
 // composing the CDP request so a page cannot inject extra parameters.
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct ShotClip {
     x: f64
     y: f64
@@ -269,11 +29,15 @@ priv struct ShotClip {
     scale: f64
 }
 
-priv fn append_clip(port: u16, id: str, full: bool, selector: str, mut params: str) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn append_clip(port: u16, id: str, full: bool, selector: str, mut params: str) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     if full || !selector.is_empty() {
         let s = std.json.encode(selector)
-        let expr = "(()=>{const s=$s;const e=s?(s.startsWith('@e')?window.__retina?.[Number(s.slice(2))-1]:document.querySelector(s)):document.documentElement;if(!e?.isConnected)return '';const r=e.getBoundingClientRect();return JSON.stringify({x:s?r.x+scrollX:0,y:s?r.y+scrollY:0,width:s?r.width:e.scrollWidth,height:s?r.height:e.scrollHeight,scale:1})})()"
-        let clip = std.json.decode<ShotClip>(cap_eval(port,id,expr)?) ?? return false
+        let obj = if is_ref(selector) { resolve_ref(port,id,selector)? }
+            else { act_object(port,id,"$s?document.querySelector($s):document.documentElement")? }
+        if obj.is_empty() { return false }
+        defer { let _ = cdp(port,id,"Runtime.releaseObject","{\"objectId\":${std.json.encode(obj)}}") ?? "" }
+        let expr = "function(){const s=$s;const e=this;if(!e.isConnected)return '';const r=e.getBoundingClientRect();return JSON.stringify({x:s?r.x+scrollX:0,y:s?r.y+scrollY:0,width:s?r.width:e.scrollWidth,height:s?r.height:e.scrollHeight,scale:1})}"
+        let clip = std.json.decode<ShotClip>(cap_call(port,id,obj,expr)?) ?? return false
         if !(clip.width > 0.0 && clip.height > 0.0 && clip.width * clip.height <= 32000000.0 && clip.scale == 1.0) { return false }
         params.push(",\"clip\":${std.json.encode(clip)}")
     }
@@ -343,8 +107,7 @@ priv fn save_capture(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, 
         params.push("}")
         if annotate {
             if !collect_ax(port,id,AxOptions { interactive: true },mut out)? { return error("cannot annotate this document") }
-            let overlay = r#"(()=>{const layer=document.createElement('div');layer.style.cssText='position:absolute;left:0;top:0;z-index:2147483647;pointer-events:none';window.__retina.forEach((e,i)=>{const r=e.getBoundingClientRect();if(!r.width||!r.height)return;const label=document.createElement('span');label.textContent='['+(i+1)+']';label.style.cssText='position:absolute;background:#851336;color:white;padding:1px 3px;font:bold 12px monospace;border:1px solid white;left:'+Math.max(0,r.left+scrollX)+'px;top:'+Math.max(0,r.top+scrollY-12)+'px';layer.append(label)});document.documentElement.append(layer);window.__retinaLabels=layer;return 'ok'})()"#
-            if cap_eval(port,id,overlay)? != "ok" { return error("could not draw labels") }
+            if !annotate_nodes(port,id,out)? { return error("could not draw labels") }
         }
     }
     let method = if pdf { "Page.printToPDF" } else { "Page.captureScreenshot" }
@@ -370,13 +133,6 @@ priv fn save_capture(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, 
     0
 }
 
-test "snapshot change range" {
-    assert snapshot_diff("one","one") == "✓ No changes detected"
-    let result = snapshot_diff("A\nB\nC","A\nQ\nC")
-    assert result.contains("-B\n+Q\n")
-    assert result.contains("1 additions, 1 removals, 2 unchanged")
-}
-
 // The comparison image stays in the session daemon, outside the page.
 priv fn shot_unchanged(response: str, encoded: str, current: [u8], threshold: f64) -> bool {
     let doc = std.json.Doc.parse(response) ?? return false
@@ -399,4 +155,29 @@ priv fn shot_unchanged(response: str, encoded: str, current: [u8], threshold: f6
         }
     }
     true
+}
+
+priv fn cap_call(port:u16,id:str,obj:str,expr:str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let params = "{\"returnByValue\":true,\"objectId\":${std.json.encode(obj)},\"functionDeclaration\":${std.json.encode(expr)}}"
+    let doc = std.json.Value.parse(cdp(port,id,"Runtime.callFunctionOn",params)?) ?? return ""
+    let res = doc.get("result") ?? return ""
+    let remote = res.get("result") ?? return ""
+    field(remote,"value")
+}
+
+priv fn annotate_nodes(port:u16,id:str,out:AxOutput) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let boxes: Vec<str> = []
+    for i in 0..out.elements.len() {
+        let params = "{\"backendNodeId\":${out.elements[i]}}"
+        let reply = std.json.Value.parse(cdp(port,id,"DOM.getBoxModel",params)?) ?? continue
+        let res = reply.get("result") ?? continue
+        let model = res.get("model") ?? continue
+        let border = model.get("border") ?? continue
+        let coords = std.json.decode<Vec<f64>>(border.encode()) ?? continue
+        if coords.len() != 8 { continue }
+        boxes.push("[${out.numbers[i]},${coords[0]},${coords[1]}]")
+    }
+    let array = std.text.join(boxes,",")
+    let overlay = "(()=>{const layer=document.createElement('div');layer.style.cssText='position:absolute;left:0;top:0;z-index:2147483647;pointer-events:none';[$array].forEach(([n,x,y])=>{const label=document.createElement('span');label.textContent='['+n+']';label.style.cssText='position:absolute;background:#851336;color:white;padding:1px 3px;font:bold 12px monospace;border:1px solid white;left:'+Math.max(0,x+scrollX)+'px;top:'+Math.max(0,y+scrollY-12)+'px';layer.append(label)});document.documentElement.append(layer);window.__retinaLabels=layer;return 'ok'})()"
+    cap_eval(port,id,overlay)? == "ok"
 }

@@ -1,0 +1,59 @@
+namespace retina
+
+priv struct ActionOptions {
+    a: Vec<str> = []
+    new_tab: bool = false
+    exact: bool = false
+    clear: bool = false
+    by: str = "value"
+    name: str = ""
+    selector: str = ""
+    button: str = "left"
+    mods: u64 = 0
+    delay: u64 = 0
+}
+
+priv fn action_options(args: Vec<str>, mut opts: ActionOptions) -> str {
+    let op=args[0]
+    let option=true
+    let seen:Vec<str> = []
+    let i:u64=1
+    while i<args.len() {
+        let flag=args[i]
+        i+=1
+        if option && flag=="--" { option=false; continue }
+        if option && (flag.starts_with("--") || flag=="-s") {
+            let key=if flag=="-s" { "--selector" } else { flag.clone() }
+            if seen.contains(key) { return "duplicate option" }
+            seen.push(key)
+        }
+        if option && op=="click" && flag=="--new-tab" { opts.new_tab=true;continue }
+        if option && op=="find" && flag=="--exact" { opts.exact=true;continue }
+        if option && op=="type" && flag=="--clear" { opts.clear=true;continue }
+        if option && (flag.starts_with("--") || flag=="-s") {
+            if i>=args.len() || args[i].is_empty() || args[i].starts_with("--") { return "invalid option" }
+            let val=args[i]
+            i+=1
+            if op=="find" && flag=="--name" { opts.name=val.clone() }
+            else if op=="select" && flag=="--by" && (val=="value" || val=="label") { opts.by=val.clone() }
+            else if op=="scroll" && (flag=="-s" || flag=="--selector") { opts.selector=val.clone() }
+            else if op=="type" && flag=="--delay" {
+                opts.delay=std.num.parse_u64(val) ?? return "invalid delay"
+                if opts.delay>60000 { return "delay too large" }
+            } else if (op=="click" || op=="dblclick") && flag=="--button" {
+                if val!="left" && val!="middle" && val!="right" && val!="back" && val!="forward" { return "invalid mouse button" }
+                opts.button=val.clone()
+             }
+            else if (op=="click" || op=="dblclick") && flag=="--modifiers" {
+                for mod in val.replace("+",",").split(",") {
+                    let m=key_mod(mod)
+                    if m==0 { return "invalid modifier" }
+                    opts.mods=opts.mods | m
+                }
+            } else { return "invalid option" }
+        } else { opts.a.push(flag.clone()) }
+    }
+    if !opts.name.is_empty() && (opts.a.is_empty() || opts.a[0]!="role") { return "name requires role" }
+    if opts.exact && !opts.a.is_empty() && (opts.a[0]=="first" || opts.a[0]=="last" || opts.a[0]=="nth") { return "exact requires a text locator" }
+    ""
+}

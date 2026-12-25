@@ -1,0 +1,36 @@
+namespace retina
+
+// Chrome provides canonical HTTP(S) origins and URLs. Require a literal slash
+// after the authority. Redirect hops each receive a fresh Fetch event.
+priv fn scoped_headers(headers: str, request: std.json.Value, url: str) -> str {
+    if headers.is_empty() { return "" }
+    let doc = std.json.Doc.parse(headers) ?? return ""
+    let origin = state_field(doc.root(),"origin")
+    if origin.is_empty() || !url.starts_with("$origin/") { return "" }
+    let custom = doc.root().get("headers") ?? return ""
+    let original = request.get("headers") ?? return ""
+    let current = std.json.Doc.parse(original.encode()) ?? return ""
+    let names = Set.new<str>()
+    let pairs: Vec<str> = []
+    for source in [custom,current.root()] {
+        let fields = source.fields()
+        while fields.next(source) is .Some(f) {
+            let key = f.key_str()
+            if !names.insert(std.text.ascii_lower_str(key)) { continue }
+            pairs.push("{\"name\":${std.json.encode(key)},\"value\":${f.value.encode()}}")
+        }
+    }
+    ",\"headers\":[${std.text.join(pairs,",")}]"
+}
+
+priv fn valid_header(k: str, v: str) -> bool {
+    if k.is_empty() || k.starts_with("sec-") || k.starts_with("proxy-") { return false }
+    for reserved in ["host","content-length","transfer-encoding","connection","upgrade","cookie","origin","referer"] {
+        if k == reserved { return false }
+    }
+    for c in k.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == 45 || c == 95 || c == 46) { return false }
+    }
+    for c in v.chars() { if c < 32 || c > 126 { return false } }
+    true
+}

@@ -1,0 +1,63 @@
+namespace retina
+
+priv fn key_mod(modifier:str) -> u64 {
+    match std.text.ascii_lower_str(modifier) {
+        "alt"=>1, "control"=>2, "ctrl"=>2, "meta"=>4, "cmd"=>4, "command"=>4, "shift"=>8, _=>0,
+    }
+}
+
+priv fn send_key(port:u16,id:str,op:str,input:str,held:u64) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
+    if input.is_empty() { return false }
+    let modifiers:u64=held
+    let key=input.clone()
+    if input.contains("+") && input!="+" {
+        let parts=input.split("+")
+        for i in 0..(parts.len()-1) {
+            let mask=key_mod(parts[i])
+            if mask==0 { return false }
+            modifiers=modifiers | mask
+        }
+        key=parts[parts.len()-1].clone()
+    }
+    if key=="Space" { key=" " }
+    let vk:u64=match key {
+        "Enter"=>13,"Tab"=>9,"Backspace"=>8,"Escape"=>27,"Delete"=>46,"Home"=>36,"End"=>35,"PageUp"=>33,"PageDown"=>34,
+        "ArrowLeft"=>37,"ArrowUp"=>38,"ArrowRight"=>39,"ArrowDown"=>40,"Control"=>17,"Shift"=>16,"Alt"=>18,"Meta"=>91,
+        _=>0,
+    }
+    let code=key.clone()
+    let text=""
+    if vk==0 {
+        let count:u64=0
+        for c in key.chars() { count+=1 }
+        if count!=1 { return false }
+        if key.len()==1 {
+            vk=key.byte(0).to_u64()
+            if vk>=97 && vk<=122 { vk-=32 }
+            if vk>=65 && vk<=90 {
+                let upper=""
+                std.text.push_char(mut upper,std.text.Char(vk.to_u32()))
+                code="Key$upper"
+                if modifiers & 8 != 0 { key=move upper }
+            } else if vk>=48 && vk<=57 { code="Digit$key" }
+            else if vk==32 { code="Space" }
+        }
+        if modifiers & 7 == 0 { text=key.clone() }
+    } else if key=="Enter" { text="\r" }
+    let common="\"key\":${std.json.encode(key)},\"code\":${std.json.encode(code)},\"windowsVirtualKeyCode\":$vk,\"modifiers\":$modifiers"
+    if op!="keyup" {
+        let kind=if text.is_empty() { "rawKeyDown" } else { "keyDown" }
+        if !act_cdp(port,id,"Input.dispatchKeyEvent","{$common,\"type\":\"$kind\",\"text\":${std.json.encode(text)}}")? { return false }
+    }
+    op=="keydown" || act_cdp(port,id,"Input.dispatchKeyEvent","{$common,\"type\":\"keyUp\"}")?
+}
+
+priv fn act_type(port:u16,id:str,content:str,delay:u64,held:u64) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    for c in content.chars() {
+        let key=""
+        if c==10 { key="Enter" } else { std.text.push_char(mut key,c) }
+        if !send_key(port,id,"press",key,held)? { return error("typing failed") }
+        if delay>0 { std.sys.Clock.sleep(std.time.millis(delay.to_i64())) }
+    }
+    0
+}

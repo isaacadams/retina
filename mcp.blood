@@ -174,7 +174,7 @@ priv fn mcp_rpc(raw: [u8], mut initialized: bool) -> str needs { std.sys.Process
     "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
 }
 
-priv fn mcp() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+priv fn mcp() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() > 1 {
         if args[1] != "call" || args.len() < 3 || args.len() > 4 { return error("mcp [call NAME [JSON|-]]") }

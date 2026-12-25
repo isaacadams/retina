@@ -1,0 +1,50 @@
+namespace retina
+
+priv fn act_get(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    if a.len()<2 { return error("missing query") }
+    let k=a[1]
+    let selectors:Vec<str> = []
+    let js="(()=>{$LOOKUP "
+    if a[0]=="get" && a.len()==2 {
+        if k=="cdp-url" {
+            let doc=std.json.Doc.parse(exchange(port,"/json/version","")?) ?? return error("no browser")
+            let url=doc.root().get("webSocketDebuggerUrl") ?? return error("missing debugger URL")
+            std.sys.Stdio.write_out("${url.as_str() ?? ""}\n")?
+            return 0
+        }
+        let expr=match k {
+            "title"=>"document.title",
+            "url"=>"location.href",
+            "text"=>"document.body.innerText",
+            "html"=>"document.documentElement.outerHTML",
+            _=>return error("expected selector"),
+        }
+        js.push("return ':'+$expr})()")
+    } else {
+        if a.len()<3 || (k=="attr" && a.len()!=4) || (k!="attr" && a.len()!=3) { return error("invalid query") }
+        selectors.push(a[2].clone())
+        js.push("const els=list(${std.json.encode(a[2])});")
+        if a[0]=="is" {
+            let expr=match k {
+                "visible"=>"visible",
+                "enabled"=>"enabled",
+                "checked"=>"checked",
+                _=>return error("invalid state"),
+            }
+            js.push("return ':'+(els.length>0&&$expr(one(els)))})()")
+        } else if k=="count" { js.push("return ':'+els.length})()") }
+        else {
+            let expr=match k {
+                "text"=>"e.innerText??e.textContent",
+                "html"=>"e.innerHTML",
+                "value"=>"e.value",
+                "attr"=>"e.getAttribute(${std.json.encode(a[3])})",
+                "box"=>"JSON.stringify((({x,y,width,height})=>({x,y,width,height}))(e.getBoundingClientRect()))",
+                "styles"=>"JSON.stringify(Object.fromEntries(Array.from(getComputedStyle(e)).map(k=>[k,getComputedStyle(e).getPropertyValue(k)])))",
+                _=>return error("unknown get subcommand"),
+            }
+            js.push("const e=one(els);return ':'+($expr)})()")
+        }
+    }
+    act_js(port,id,js,true,selectors)?
+}

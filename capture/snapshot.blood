@@ -1,0 +1,225 @@
+namespace retina
+
+priv struct AxNode {
+    key: str
+    role: str
+    name: str
+    value: str
+    flags: Vec<str>
+    url: str
+    children: Vec<str>
+    index: u64
+    number: u64 = 0
+    action: bool
+}
+
+@derive(std.Json)
+priv struct AxOptions {
+    interactive: bool = false
+    compact: bool = false
+    urls: bool = false
+    depth: u64 = 200
+    selector: str = ""
+}
+
+priv struct AxOutput {
+    assign_refs: bool = true
+    lines: Vec<str>
+    refs: Vec<str>
+    elements: Vec<u64>
+    numbers: Vec<u64> = []
+    legend: Vec<str>
+}
+
+priv fn ax_action(role: str) -> bool {
+    match role {
+        "button" | "link" | "textbox" | "checkbox" | "radio" | "combobox" | "listbox" | "option" | "menuitem" | "menuitemcheckbox" | "menuitemradio" | "searchbox" | "slider" | "spinbutton" | "switch" | "tab" | "treeitem" | "heading" | "DisclosureTriangle" | "Iframe" | "ColorWell" | "Date" | "Time" => true,
+        _ => false,
+    }
+}
+
+priv fn ax_string(node: std.json.Cursor, key: str) -> str {
+    let sub = node.field(key) ?? return ""
+    sub.str_or("value","") ?? ""
+}
+
+priv fn ax_nodes(data: str) -> Vec<AxNode> fails { std.json.Bad } {
+    let items = std.json.Cursor.new(data).field("result")?.field("nodes")?
+    let nodes: Vec<AxNode> = []
+    while items.next_elem()? is .Some(item) {
+        let flags: Vec<str> = []
+        let url = ""
+        if (try item.field("properties")) is .Ok(properties) {
+            let p = properties
+            while p.next_elem()? is .Some(prop) {
+                let label = prop.str_or("name","")?
+                let field = prop.field("value")?.field("value") ?? continue
+                let val = field.as_str() ?? std.text.from_utf8_lossy(field.raw()?)
+                if label == "url" { url = val.clone() }
+                else if label == "level" || label == "checked" || label == "expanded" || label == "pressed" { flags.push("$label=$val") }
+                else if val == "true" && (label == "disabled" || label == "selected" || label == "required" || label == "readonly") { flags.push(label.clone()) }
+            }
+        }
+        let children: Vec<str> = []
+        if (try item.field("childIds")) is .Ok(list) {
+            let ids = list
+            while ids.next_elem()? is .Some(child) { children.push(child.as_str()?) }
+        }
+        let role = ax_string(item,"role")
+        let index = item.u64_or("backendDOMNodeId",0)?
+        let action = ax_action(role) && index != 0
+        nodes.push(AxNode { key: item.str_or("nodeId","")?, role: move role, name: ax_string(item,"name"), value: ax_string(item,"value"), flags: move flags, url: move url, children: move children, index, action })
+    }
+    nodes
+}
+
+priv fn ax_render(nodes: Vec<AxNode>, lookup: Map<str,u64>, pos: u64, options: AxOptions, depth: u64, hops: u64, mut out: AxOutput) {
+    if depth > options.depth || hops > 200 { return }
+    let n = nodes[pos]
+    let role = n.role
+    if role == "InlineTextBox" { return }
+    let skip = role == "RootWebArea" || role == "none" || role == "generic" || (options.interactive && !n.action)
+    let before = out.lines.len()
+    if !skip {
+        let line = ""
+        for i in 0..depth { line.push("  ") }
+        line.push("- $role")
+        if !n.name.is_empty() { line.push(" ${std.json.encode(n.name)}") }
+        let attrs = n.flags.clone()
+        if n.action && out.assign_refs {
+            out.elements.push(n.index)
+            let number = n.number
+            out.numbers.push(number)
+            attrs.push("ref=e$number")
+            let entry = std.json.encode(n.name)
+            out.refs.push("\"e$number\":{\"name\":$entry,\"role\":${std.json.encode(role)}}")
+            out.legend.push("[$number] $role $entry")
+        }
+        if options.urls && role == "link" && !n.url.is_empty() { attrs.push("url=${n.url}") }
+        let joined = std.text.join(attrs,", ")
+        if !attrs.is_empty() { line.push(" [$joined]") }
+        if !n.value.is_empty() { line.push(": ${n.value}") }
+        out.lines.push(move line)
+    }
+    let next = if skip { depth } else { depth+1 }
+    for child in n.children {
+        let child_pos = lookup.get(child) ?? continue
+        if n.action && (nodes[child_pos].role == "StaticText" || role == "textbox") { continue }
+        ax_render(nodes,lookup,child_pos,options,next,hops+1,mut out)
+    }
+    if !skip && options.compact && !n.action && n.name.is_empty() && n.value.is_empty() && out.lines.len() == before + 1 { let _ = out.lines.pop() ?? "" }
+}
+
+priv fn collect_ax(port: u16, id: str, opts: AxOptions, mut out: AxOutput) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let sel = std.json.encode(opts.selector)
+    let obj = ""
+    if is_ref(opts.selector) {
+        obj = resolve_ref(port,id,opts.selector)?
+    } else {
+        let expression = if !opts.selector.is_empty() { "document.querySelector($sel)" }
+            else { "[...document.querySelectorAll('[aria-modal=true]')].reverse().find(e=>{const r=e.getBoundingClientRect();return r.width&&r.height&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth&&e.checkVisibility({opacityProperty:true,visibilityProperty:true})})||document" }
+        obj = act_object(port,id,expression)?
+    }
+    if obj.is_empty() { return false }
+    let params = "{\"objectId\":${std.json.encode(obj)}}"
+    defer { let _ = cdp(port,id,"Runtime.releaseObject",params) ?? "" }
+    // Ask Chromium for just the selected subtree. Use its backend node
+    // identities directly, even across shadow roots and layout changes.
+    let ax = cdp(port,id,"Accessibility.queryAXTree",params)?
+    let nodes = ax_nodes(ax) ?? return false
+    if nodes.is_empty() { return false }
+    let lookup = Map.new<str,u64>()
+    let bindings: Vec<RefBinding> = []
+    let actions: Vec<u64> = []
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        lookup.insert(n.key.clone(),i)
+        if n.action && out.assign_refs {
+            bindings.push(RefBinding { backend: n.index, role: n.role.clone(), name: n.name.clone() })
+            actions.push(i)
+        }
+    }
+    if out.assign_refs {
+        let raw = cdp(port,id,"Retina.refs","{\"nodes\":${std.json.encode(bindings)}}")?
+        let numbers = std.json.decode<Vec<u64>>(raw) ?? return false
+        if numbers.len() != actions.len() { return false }
+        for i in 0..actions.len() { nodes[actions[i]].number = numbers[i] }
+    }
+    ax_render(nodes,lookup,0,opts,0,0,mut out)
+    true
+}
+
+// A common prefix and suffix leave one contiguous edit, even when
+// multiple separate blocks changed. Memory is linear in input size.
+priv fn snapshot_diff(before: str, after: str) -> str {
+    if before == after { return "✓ No changes detected" }
+    let old = before.lines()
+    let new = after.lines()
+    let prefix: u64 = 0
+    while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] { prefix += 1 }
+    let end1 = old.len()
+    let end2 = new.len()
+    while end1 > prefix && end2 > prefix && old[end1-1] == new[end2-1] { end1 -= 1; end2 -= 1 }
+    let text = "--- before\n+++ after\n@@ -${prefix+1},${end1-prefix} +${prefix+1},${end2-prefix} @@\n"
+    for i in prefix..end1 { text.push("-${old[i]}\n") }
+    for i in prefix..end2 { text.push("+${new[i]}\n") }
+    text.push("${end2-prefix} additions, ${end1-prefix} removals, ${old.len()-end1+prefix} unchanged")
+    text
+}
+
+priv fn snapshot_command(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let diff = a[0] == "diff"
+    let opts = AxOptions {}
+    let json = false
+    let delta = false
+    let full = false
+    let baseline = ""
+    let custom = false
+    let i: u64 = if diff { 2 } else { 1 }
+    while i < a.len() {
+        let flag = a[i]
+        i += 1
+        if flag == "--json" { json = true; continue }
+        if flag == "--full" && !diff { full = true; continue }
+        if flag == "--delta" && !diff { delta = true; continue }
+        if (flag == "--baseline" || flag == "-b") && diff && i < a.len() { baseline = a[i].clone(); i += 1; continue }
+        custom = true
+        if flag == "-i" || flag == "--interactive" { opts.interactive = true }
+        else if flag == "-c" || flag == "--compact" { opts.compact = true }
+        else if flag == "-u" || flag == "--urls" { opts.urls = true }
+        else if (flag == "-s" || flag == "--selector") && i < a.len() { opts.selector = a[i].clone(); i += 1 }
+        else if (flag == "-d" || flag == "--depth") && i < a.len() { opts.depth = std.num.parse_u64(a[i]) ?? return error("invalid depth"); i += 1 }
+        else { return error("invalid snapshot option $flag") }
+    }
+    let previous = ""
+    if !baseline.is_empty() {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(baseline,16777216)?
+        previous = bytes.to_str() ?? return error("baseline must be UTF-8")
+        previous = previous.trim()
+    } else if diff || delta {
+        let stored = std.json.Value.parse(cdp(port,id,"Retina.refs",r#"{"read":"snapshot"}"#)?) ?? return error("invalid baseline")
+        let saved = field(stored,"options")
+        if diff && saved.is_empty() { return error("no_baseline") }
+        if diff && !custom { opts = std.json.decode<AxOptions>(saved) ?? return error("invalid baseline") }
+        if saved == std.json.encode(opts) { previous = field(stored,"snapshot") }
+        else if diff { return error("baseline_mismatch") }
+    }
+    let out = AxOutput { lines: [], refs: [], elements: [], legend: [] }
+    if !collect_ax(port,id,opts,mut out)? { return error("snapshot failed, check the selector and retry on a stable document") }
+    let body = std.text.join(out.lines,"\n")
+    if body.is_empty() { body = if opts.interactive { "(no interactive elements)" } else { "(empty page)" } }
+    let cfg = std.json.encode(std.json.encode(opts))
+    let content = std.json.encode(body)
+    let saved = std.json.Value.parse(cdp(port,id,"Retina.refs","{\"options\":$cfg,\"save\":$content}")?) ?? return error("snapshot storage failed")
+    let rev = saved.get("revision") ?? return error("missing revision")
+    let revision = rev.as_u64() ?? return error("invalid revision")
+    let result = if delta && !full && previous == body { "unchanged (revision $revision)" }
+        else if diff || (delta && !full && !previous.is_empty()) { snapshot_diff(previous,body) }
+        else { body.clone() }
+    if json {
+        let origin = std.json.encode(cap_eval(port,id,"location.href")?)
+        let refs = std.text.join(out.refs,",")
+        std.sys.Stdio.write_out("{\"success\":true,\"data\":{\"snapshot\":${std.json.encode(result)},\"origin\":$origin,\"refs\":{$refs}},\"error\":null}\n")?
+    } else { std.sys.Stdio.write_out("$result\n")? }
+    0
+}

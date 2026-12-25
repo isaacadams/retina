@@ -1,0 +1,95 @@
+namespace retina
+
+@derive(std.Json)
+priv struct Session {
+    port: u16
+    id: str
+    managed: bool = false
+    pid: u32 = 0
+}
+
+priv fn save(path: str, session: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path,std.bytes.of_str(std.json.encode(session)))?
+}
+
+priv fn tabs(port: u16) -> Vec<std.json.Value> needs { std.sys.Poll, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let list = std.json.Value.parse(exchange(port,"/json/list","")?) ?? return []
+    let out: Vec<std.json.Value> = []
+    for i in 0..list.len() {
+        let item = list.at(i) ?? continue
+        if field(item,"type") == "page" && valid(field(item,"id")) { out.push(move item) }
+    }
+    out
+}
+
+priv fn new_tab(port: u16) -> str needs { std.sys.Poll, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let reply = std.json.Value.parse(exchange(port,"/json/new","")?) ?? return ""
+    field(reply,"id")
+}
+
+priv fn browser(dir: str, executable: str, flags: Vec<str>) -> Session needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir,448)? }
+    let info = std.sys.Fs.lstat(dir)?
+    if info.kind != .Dir || (info.mode & 63) != 0 { return Session { port: 0, id: "" } }
+    let active = "$dir/DevToolsActivePort"
+    if std.sys.Fs.exists(active)? { std.sys.Fs.remove(active)? }
+    let args: Vec<str> = ["--remote-debugging-port=0","--remote-debugging-address=127.0.0.1","--user-data-dir=$dir","--no-first-run","--no-default-browser-check","--disable-background-networking"]
+    for flag in flags { args.push(flag.clone()) }
+    args.push("about:blank")
+
+    let cmd = std.sys.Command { program: executable.clone(), args: move args, cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+    let end = std.sys.Clock.now()+30000000000
+    let session = Session { port: 0, id: "" }
+    while std.sys.Clock.now() < end {
+        if (std.sys.IoChild.try_wait(mut child) ?? .None) is .Some(_) { break }
+        std.sys.Clock.sleep(std.time.millis(40))
+        let text = std.sys.Fs.read_text(active) ?? continue
+        let lines = text.lines()
+        if lines.is_empty() { continue }
+        let n = std.num.parse_u64(lines[0]) ?? continue
+        if n == 0 || n > 65535 { continue }
+        let pages = tabs(n.to_u16()) ?? continue
+        if pages.is_empty() { continue }
+        session = Session { port: n.to_u16(), id: field(pages[0],"id"), managed: true, pid: std.sys.IoChild.pid(child) }
+        break
+    }
+    if session.port == 0 {
+        std.sys.IoChild.abort(move child)
+        return session
+    }
+    let outcome = std.sys.IoChild.detach(move child)
+    match move outcome {
+        .Ok(_) => session,
+        .Err { error: std.sys.IoDetachError { child: pending, error: _ } } => {
+            std.sys.IoChild.abort(move pending)
+            Session { port: 0, id: "" }
+        },
+    }
+}
+
+@derive(Copy)
+priv enum Ownership {
+    Disconnected,
+    Attached,
+    Managed,
+}
+
+priv fn ownership(s: Session) -> Ownership {
+    if s.port == 0 { .Disconnected } else if s.managed { .Managed } else { .Attached }
+}
+
+// Check process state as a detached child may remain a zombie under PID 1.
+priv fn exited(pid: u32, port: u16) -> bool needs { std.sys.Fs, std.sys.Net } {
+    if pid != 0 {
+        let stat = std.sys.Fs.read_text("/proc/$pid/stat") ?? ""
+        let parts = stat.split(") ")
+        if parts.len() > 1 {
+            let suffix = parts[parts.len()-1]
+            if !suffix.starts_with("Z ") && !suffix.starts_with("X ") { return false }
+        }
+    }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port),.None) ?? return true
+    std.sys.Net.close_quiet(move fd)
+    false
+}

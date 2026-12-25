@@ -11,12 +11,13 @@ kill -0 "$server"
 ./retina wait --text City
 test "$(./retina get title)" = 'Retina test'
 snapshot=$(./retina snapshot -i)
-echo "$snapshot" | grep -F 'textbox "City" [ref=e1]'
-echo "$snapshot" | grep -F 'button "Save" [ref=e2]'
-./retina fill @e1 'O"Brien & Co'
-./retina click @e2
+city=$(echo "$snapshot" | sed -n 's/.*textbox "City" .*ref=\(e[0-9]*\).*/\1/p')
+save=$(echo "$snapshot" | sed -n 's/.*button "Save" .*ref=\(e[0-9]*\).*/\1/p')
+test -n "$city" && test -n "$save"
+./retina fill "@$city" 'O"Brien & Co'
+./retina click "@$save"
 ./retina get text | grep -F 'O"Brien & Co'
-if ./retina click @e2; then exit 1; fi
+if ./retina click "@$save"; then exit 1; fi
 if ./retina open 'javascript:alert(1)'; then exit 1; fi
 temp=$(mktemp -d)
 ./retina screenshot "$temp/page.png"

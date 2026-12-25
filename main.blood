@@ -23,24 +23,12 @@ priv fn valid(id: str) -> bool {
     true
 }
 
-priv fn refnum(s: str) -> u64 {
-    if !s.starts_with("@e") { return 0 }
-    std.num.parse_u64(s[2..s.len()]) ?? 0
-}
-
-test "parse references" {
-    assert refnum("@e33") == 33
-    assert refnum("@e-1") == 0
-    assert refnum("button") == 0
-    assert !valid("../url")
-}
-
 priv fn error(msg: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("retina: $msg")
     1
 }
 
-priv fn receive(fd: std.os.Fd, mut rx: std.bytes.Bytes, end: u64) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+priv fn receive(fd: std.os.Fd, mut rx: std.bytes.Bytes, end: u64) -> bool needs { std.sys.Poll, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     while std.sys.Clock.now() < end {
         let n = std.sys.Net.readable(fd)?
         if n > 0 { return std.sys.Net.recv_upto(fd, mut rx, std.num.min(n,65536))? > 0 }
@@ -50,7 +38,7 @@ priv fn receive(fd: std.os.Fd, mut rx: std.bytes.Bytes, end: u64) -> bool needs 
 }
 
 // Chromium's loopback discovery endpoint returns Content-Length delimited JSON.
-priv fn exchange(port: u16, path: str, payload: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn exchange(port: u16, path: str, payload: str) -> str needs { std.sys.Poll, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
     defer { std.sys.Net.close_quiet(move fd) }
     let end = std.sys.Clock.now() + 15000000000
@@ -72,60 +60,13 @@ priv fn exchange(port: u16, path: str, payload: str) -> str needs { std.sys.Poll
     ""
 }
 
-priv fn cdp(port: u16, id: str, method: str, params: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn cdp(port: u16, id: str, method: str, params: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let req = r#"{"id":1,"method":"#
     req.push(std.json.encode(method))
     req.push(r#","params":"#)
     req.push(params)
     req.push("}")
     call_socket(sock(port,id),req)?
-}
-
-@derive(std.Json)
-priv struct Session {
-    port: u16
-    id: str
-    managed: bool = false
-}
-
-priv fn save(path: str, session: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write_atomic(path,std.bytes.of_str(std.json.encode(session)))?
-}
-
-priv fn tabs(port: u16) -> Vec<std.json.Value> needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
-    let list = std.json.Value.parse(exchange(port,"/json/list","")?) ?? return []
-    let out: Vec<std.json.Value> = []
-    for i in 0..list.len() {
-        let item = list.at(i) ?? continue
-        if field(item,"type") == "page" && valid(field(item,"id")) { out.push(move item) }
-    }
-    out
-}
-
-priv fn new_tab(port: u16) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
-    let reply = std.json.Value.parse(exchange(port,"/json/new","")?) ?? return ""
-    field(reply,"id")
-}
-
-priv fn browser(dir: str, executable: str, flags: Vec<str>) -> u16 needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
-    if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir,448)? }
-    let info = std.sys.Fs.lstat(dir)?
-    if info.kind != .Dir || (info.mode & 63) != 0 { return 0 }
-    let active = "$dir/DevToolsActivePort"
-    if std.sys.Fs.exists(active)? { std.sys.Fs.remove(active)? }
-    let args: Vec<str> = ["--remote-debugging-port=0","--remote-debugging-address=127.0.0.1","--user-data-dir=$dir","--no-first-run","--no-default-browser-check","--disable-background-networking"]
-    for flag in flags { args.push(flag.clone()) }
-    args.push("about:blank")
-    if !launch(executable,args)? { return 0 }
-    for i in 0..200 {
-        std.sys.Clock.sleep(std.time.millis(40))
-        let text = std.sys.Fs.read_text(active) ?? continue
-        let lines = text.lines()
-        if lines.is_empty() { continue }
-        let n = std.num.parse_u64(lines[0]) ?? continue
-        if n > 0 && n <= 65535 { return n.to_u16() }
-    }
-    0
 }
 
 priv fn dispatch(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
@@ -152,11 +93,14 @@ priv fn dispatch(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.
 
 priv fn cli() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let args = std.os.args()
-    if !args.is_empty() && args[0] == "--version" { std.sys.Stdio.write_out("retina 0.2.0\n")?; return 0 }
+    if !args.is_empty() && args[0] == "--version" { std.sys.Stdio.write_out("retina 0.3.0\n")?; return 0 }
     if !args.is_empty() && args[0] == "mcp" { return mcp()? }
-    let wrap = wrapped(args)?
-    if wrap != 126 { return wrap }
     if args.is_empty() || args[0] == "--help" || args[0] == "help" { std.sys.Stdio.write_out(HELP)?; return 0 }
+    wrapped(args)?
+}
+
+priv fn execute(request: Invocation) -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let args = request.operands
     let root = home()
     if !std.sys.Fs.exists(root)? { std.sys.Fs.create_dir_mode(root,448) ?? () }
     let info = std.sys.Fs.lstat(root)?
@@ -180,40 +124,45 @@ priv fn cli() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Pro
     let profile = ""
     let init = ""
     let headed = false
-    let json = false
-    let a: Vec<str> = []
-    let literal = false
+    let a = args.clone()
     let i: u64 = 0
-    while i < args.len() {
-        let x = args[i]
+    while i < request.options.len() {
+        let x = request.options[i]
         i += 1
-        if literal { a.push(x.clone()); continue }
-        if x == "--" { literal = true; if !a.is_empty() { a.push("--") } }
-        else if x == "--json" { json = true }
-        else if x == "--auto-connect" { if number.is_empty() { number = "9222" } }
-        else if x == "--headed" { headed = true }
-        else if x == "--profile" || x == "--user-agent" || x == "--init-script" || x == "--proxy" {
-            if i == args.len() { return error("missing option value") }
-            if x == "--profile" { profile = std.sys.Fs.resolve(args[i])? }
-            else if x == "--init-script" { init = std.sys.Fs.read_text(args[i]) ?? return error("cannot read init script") }
-            else if x == "--user-agent" { flags.push("--user-agent=${args[i]}") }
-            else { flags.push("--proxy-server=${args[i]}") }
-            i += 1
-        }
-        else if x == "--session" || x == "--cdp" || x == "--executable-path" || x == "--args" {
-            if i == args.len() { return error("missing option value") }
-            if x == "--session" { name = args[i].clone() }
-            else if x == "--cdp" { number = args[i].clone() }
-            else if x == "--executable-path" { executable = args[i].clone() }
-            else { for flag in args[i].split(",") { flags.push(flag.clone()) } }
-            i += 1
-        } else { a.push(x.clone()) }
+        if x == "--auto-connect" { if number.is_empty() { number = "9222" }; continue }
+        if x == "--headed" { headed = true; continue }
+        let value = request.options[i]
+        i += 1
+        if x == "--profile" { profile = std.sys.Fs.resolve(value)? }
+        else if x == "--init-script" { init = std.sys.Fs.read_text(value) ?? return error("cannot read init script") }
+        else if x == "--user-agent" { flags.push("--user-agent=$value") }
+        else if x == "--proxy" { flags.push("--proxy-server=$value") }
+        else if x == "--session" { name = value.clone() }
+        else if x == "--cdp" { number = value.clone() }
+        else if x == "--executable-path" { executable = value.clone() }
+        else if x == "--args" { for flag in value.split(",") { flags.push(flag.clone()) } }
     }
     if a.is_empty() { return error(HELP) }
     if !valid(name) || (!id.is_empty() && !valid(id)) { return error("invalid session") }
     if a[0] == "quit" || a[0] == "exit" { a[0] = "close" }
     let op = a[0].clone()
-    if json && op == "snapshot" { a.push("--json") }
+    if op == "session" && !(a.len() == 1 || (a.len() == 2 && a[1] == "list")) { return error("expected session [list]") }
+    if op == "start" && a.len() != 1 { return error("unexpected start argument") }
+    if op == "tab" || op == "window" {
+        let what = if a.len() == 1 { "list" } else { a[1].clone() }
+        let valid_tab = if what == "list" { a.len() <= 2 }
+            else if what == "new" { a.len() <= 3 }
+            else if what == "keep" { a.len() == 3 && (a[2] == "live" || a[2] == "frozen") }
+            else if what == "close" { a.len() == 2 || (a.len() == 3 && (std.num.parse_u64(a[2]) ?? 65536) < 65536) }
+            else { a.len() == 2 && (std.num.parse_u64(what) ?? 65536) < 65536 }
+        if !valid_tab { return error("invalid tab arguments") }
+    }
+    if op == "open" && a.len() == 1 { a.push("about:blank") }
+    if op == "open" || op == "navigate" || op == "goto" || (op == "read" && a.len() > 1) {
+        if (a.len() != 2 && !(a.len() == 4 && a[2] == "--wait-until" && (a[3] == "load" || a[3] == "domcontentloaded"))) || a[1].starts_with("-") {
+            return error("expected URL [--wait-until load|domcontentloaded]")
+        }
+    }
     if op == "connect" {
         if a.len() != 2 { return error("connect requires a loopback CDP port") }
         number = a[1].clone()
@@ -268,16 +217,19 @@ priv fn cli() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Pro
     }
     if !id.is_empty() && port == 0 { port = 9222 }
     let managed = false
+    let pid: u32 = 0
     if id.is_empty() && (port == 0 || port == old.port) && op != "connect" {
         port = old.port
         id = old.id.clone()
-        managed = old.managed
+        managed = ownership(old) is .Managed
+        pid = old.pid
     }
     if managed && !std.sys.Fs.exists(sock(port,id))? {
         let pages = tabs(port) ?? []
         let alive = false
         for page in pages { if field(page,"id") == id { alive = true } }
         if !alive {
+            if !exited(pid,port) { return error("managed browser still running, target unavailable") }
             std.sys.Fs.remove(path) ?? ()
             if op == "close" { return 0 }
             if op != "open" && op != "navigate" && op != "goto" { return error("session ended, open a page first") }
@@ -289,24 +241,19 @@ priv fn cli() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Pro
         if op == "close" { return 0 }
         if !headed { flags.push("--headless") }
         if profile.is_empty() { profile = "$root/profile-$name" }
-        port = browser(profile,executable,flags)?
-        if port == 0 { return error("cannot start Chromium, check executable and sandbox or use --cdp PORT") }
+        let started = browser(profile,executable,flags)?
+        if ownership(started) is .Disconnected { return error("cannot start Chromium, check executable and sandbox or use --cdp PORT") }
+        id = started.id.clone()
+        port = started.port
+        pid = started.pid
         managed = true
+        save(path,started)?
     }
     if id.is_empty() {
-        // DevToolsActivePort can appear before the launch target is listed.
-        // Wait for Chromium's about:blank instead of creating a second tab.
         let pages = tabs(port) ?? []
-        if managed {
-            for retry in 0..100 {
-                if !pages.is_empty() { break }
-                std.sys.Clock.sleep(std.time.millis(20))
-                pages = tabs(port) ?? []
-            }
-            if pages.is_empty() { return error("Chromium did not publish its initial tab") }
-        }
         if pages.is_empty() { id = new_tab(port)? } else { id = field(pages[0],"id") }
-        save(path, Session { port, id: id.clone(), managed })?
+        if !valid(id) { return error("invalid tab") }
+        save(path, Session { port, id: id.clone(), managed, pid })?
     }
     if !valid(id) { return error("invalid tab") }
     if (op == "download" || (op == "wait" && a.len() > 1 && a[1] == "--download")) && !managed { return error("download requires managed session") }
@@ -348,7 +295,7 @@ priv fn cli() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Pro
             } else { id = target.clone() }
         }
         if !valid(id) || exchange(port,"/json/activate/$id","")?.is_empty() { return error("cannot activate tab") }
-        save(path,Session { port, id: id.clone(), managed })?
+        save(path,Session { port, id: id.clone(), managed, pid })?
         if what == "new" && a.len() > 2 {
             if !ensure(port,id)? { return error("cannot attach") }
             return navigate(port,id,["open",a[2].clone()])?
@@ -360,7 +307,14 @@ priv fn cli() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Pro
     if op == "close" && a.len() == 1 {
         if managed {
             if !ensure(port,id)? { return error("cannot contact browser") }
-            let _ = cdp(port,id,"Browser.close","{}") ?? ""
+            let reply = cdp(port,id,"Browser.close","{}") ?? ""
+            let end = std.sys.Clock.now()+8000000000
+            while !exited(pid,port) {
+                if std.sys.Clock.now() >= end {
+                    return error(if reply.is_empty() { "browser did not acknowledge close" } else { "browser still running after close" })
+                }
+                std.sys.Clock.sleep(std.time.millis(25))
+            }
         } else if exchange(port,"/json/close/$id","")?.is_empty() { return error("cannot close tab") }
         if old.id == id { std.sys.Fs.remove(path) ?? () }
         return 0

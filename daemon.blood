@@ -18,7 +18,7 @@ priv fn launch(program: str, args: Vec<str>) -> bool needs { std.sys.Process } f
     }
 }
 
-priv fn message(fd: std.os.Fd, end: u64) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+priv fn message(fd: std.os.Fd, end: u64) -> str needs { std.sys.Poll, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let b = std.bytes.Bytes.new()
     while b.len() <= 33554432 && receive(fd,mut b,end)? {
         if b.view_of()[b.len()-1] == 10 { return std.text.from_utf8_lossy(b.view_of()) }
@@ -36,18 +36,20 @@ priv fn call_socket(path: str, req: str) -> str needs { std.sys.Poll, std.sys.Un
 priv fn ensure(port: u16, id: str) -> bool needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let path = sock(port,id)
     if std.sys.Fs.exists(path)? {
-        if !(call_socket(path,"ping") ?? "").is_empty() { return true }
-        std.sys.Fs.remove(path) ?? ()
+        if (call_socket(path,"ping") ?? "") == "ok\n" { return true }
+        if locked("$path.lock")? { return false }
     }
     if !launch("/proc/self/exe",["__serve","$port",id.clone()])? { return false }
-    for i in 0..100 {
+    // A crashed daemon can leave its socket behind. Wait for its successor
+    // to finish binding, connect to Chromium and initialize the ref store.
+    for i in 0..300 {
         std.sys.Clock.sleep(std.time.millis(10))
-        if std.sys.Fs.exists(path)? { return true }
+        if std.sys.Fs.exists(path)? && (call_socket(path,"ping") ?? "") == "ok\n" { return true }
     }
     false
 }
 
-priv fn wire(fd: std.os.Fd, data: str) needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
+priv fn wire(fd: std.os.Fd, data: str) needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
     let r = std.sys.Random.bytes(4) ?? fail std.sys.IoError { kind: .Invalid, path: "random" }
     let mask: [u8;4] = [r[0],r[1],r[2],r[3]]
     let packet = http.ws_encode_frame(true,1,data,.Some(mask))
@@ -55,6 +57,11 @@ priv fn wire(fd: std.os.Fd, data: str) needs { std.sys.Poll, std.sys.Unix, std.s
 }
 
 priv struct Events {
+    headers: str = ""
+    refs: RefStore = RefStore {}
+    idle: Idle = Idle {}
+    trace_bytes: u64 = 0
+    dropped: u64 = 0
     har: Har = Har {}
     serial: u64 = 10
     recorder: Recorder = Recorder {}
@@ -78,7 +85,7 @@ priv fn add_event(mut lines: Vec<str>, line: str) {
     if lines.len() < 1000 { lines.push(line[0..line.floor_char_boundary(std.num.min(4096,line.len()))].clone()) }
 }
 
-priv fn paused(fd: std.os.Fd, p: std.json.Value, events: Events) needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
+priv fn paused(fd: std.os.Fd, p: std.json.Value, events: Events) needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
     let key = field(p,"requestId")
     let request = p.get("request") ?? return
     let url = field(request,"url")
@@ -110,18 +117,27 @@ priv fn paused(fd: std.os.Fd, p: std.json.Value, events: Events) needs { std.sys
         }
         break
     }
+    if method == "Fetch.continueRequest" { extra = scoped_headers(events.headers,request,url) }
     wire(fd,"{\"id\":9,\"method\":\"$method\",\"params\":{\"requestId\":${std.json.encode(key)}$extra}}")?
 }
 
-priv fn event(fd: std.os.Fd, mut events: Events, raw: str) needs { std.sys.Clock, std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
+priv fn event(fd: std.os.Fd, mut events: Events, raw: str) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
     let v = std.json.Value.parse(raw) ?? return
     let p = v.get("params") ?? return
     let m = field(v,"method")
     har_event(mut events.har,m,p)
+    idle_event(mut events.idle,m,p)
+    if m == "Page.frameNavigated" {
+        let frame = p.get("frame") ?? return
+        if field(frame,"parentId").is_empty() {
+            events.refs = RefStore { next: events.refs.next }
+            events.context = 0
+        }
+    }
     if m == "Page.screencastFrame" { recorder_frame(fd,mut events.recorder,p)?; return }
     if m == "Network.requestWillBeSent" {
         let q = p.get("request") ?? return
-        add_event(mut events.requests,"${field(q,"method")} ${field(q,"url")}")
+        add_event(mut events.requests,"${field(q,"method")} ${har_url(field(q,"url"))}")
     } else if m == "Runtime.consoleAPICalled" {
         let args = p.get("args") ?? return
         let line = field(p,"type")
@@ -141,13 +157,18 @@ priv fn event(fd: std.os.Fd, mut events: Events, raw: str) needs { std.sys.Clock
     else if m == "Page.javascriptDialogClosed" { events.dialog = "" }
     else if m == "Tracing.dataCollected" && events.tracing {
         let values = p.get("value") ?? return
-        if events.trace.len() < 100000 {
-            for i in 0..values.len() { let x = values.at(i) ?? continue; events.trace.push(x.encode()) }
+        for i in 0..values.len() {
+            if events.trace.len() >= 100000 || events.dropped != 0 { events.dropped += values.len()-i; break }
+            let x = values.at(i) ?? continue
+            let row = x.encode()
+            if events.trace_bytes + row.len()+1 > 16777216 { events.dropped += values.len()-i; break }
+            events.trace_bytes += row.len()+1
+            events.trace.push(move row)
         }
     } else if m == "Tracing.tracingComplete" { events.tracing = false }
 }
 
-priv fn next_packet(fd: std.os.Fd, mut rx: std.bytes.Bytes, mut msg: std.bytes.Bytes) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+priv fn next_packet(fd: std.os.Fd, mut rx: std.bytes.Bytes, mut msg: std.bytes.Bytes) -> str needs { std.sys.Net } fails { std.sys.IoError } {
     while true {
         match http.ws_decode_frame(rx.view_of(),33554432) {
             .Incomplete => {
@@ -174,6 +195,12 @@ priv fn next_packet(fd: std.os.Fd, mut rx: std.bytes.Bytes, mut msg: std.bytes.B
 
 priv fn local_cmd(m: str, params: std.json.Value, mut events: Events) -> str {
     let ok = r#"{"id":1,"result":{}}"#
+    if m == "Retina.refs" { return refs_cmd(params,mut events.refs,events.context) }
+    if m == "Retina.headers" {
+        events.headers = if field(params,"origin").is_empty() { "" } else { params.encode() }
+        if !events.routes.is_empty() { return r#"{"id":1,"result":{"headers":true}}"# }
+        return ok
+    }
     if m.starts_with("Retina.har") { return har_local(mut events.har,m,params) }
     if m == "Retina.frame" {
         let key = params.get("contextId") ?? return "{}"
@@ -193,6 +220,7 @@ priv fn local_cmd(m: str, params: std.json.Value, mut events: Events) -> str {
             if !pattern.is_empty() && field(rule,"url") != pattern { kept.push(raw.clone()) }
         }
         events.routes = move kept
+        if !events.headers.is_empty() { return r#"{"id":1,"result":{"headers":true}}"# }
         return ok
     }
     let clear = params.get("clear") ?? params
@@ -211,44 +239,59 @@ priv fn local_cmd(m: str, params: std.json.Value, mut events: Events) -> str {
     "{\"result\":{\"data\":${std.json.encode(data)}}}"
 }
 
-priv fn handle(fd: std.os.Fd, client: std.os.Fd, mut rx: std.bytes.Bytes, mut msg: std.bytes.Bytes, mut events: Events) -> bool needs { std.sys.Fs, std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn handle(fd: std.os.Fd, client: std.os.Fd, mut rx: std.bytes.Bytes, mut msg: std.bytes.Bytes, mut events: Events) -> bool needs { std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     let req = message(client,std.sys.Clock.now()+2500000000)?
     if req == "ping\n" { std.sys.Net.send(client,"ok\n")?; return true }
-    if !req.starts_with("{\"id\":1,") { return false }
     let v = std.json.Value.parse(req) ?? return true
+    let request_id = v.get("id") ?? return true
+    if (request_id.as_u64() ?? 0) != 1 { return true }
     let m = field(v,"method")
-    let params = v.get("params") ?? v
+    let params = v.get("params") ?? return true
+    if m == "Retina.idle" {
+        let reply = idle_response(events.idle)
+        std.sys.Net.send(client,"$reply\n")?
+        return true
+    }
     if m == "Retina.record" { let reply = recorder_local(mut events.recorder,params); std.sys.Net.send(client,"$reply\n")?; return true }
     if m.starts_with("Retina.") {
         let answer = local_cmd(m,params,mut events)
         std.sys.Net.send(client,"$answer\n")?
         return true
     }
-    if m == "Tracing.start" { events.tracing = true; events.trace = [] }
+    if m == "Tracing.start" { events.tracing = true; events.trace = []; events.dropped = 0; events.trace_bytes = 0 }
     if m == "Page.navigate" || m == "Page.reload" || m == "Page.navigateToHistoryEntry" { events.context = 0 }
     // A dialog can pause the previous command until after the next command.
     // A distinct ID prevents a late response from satisfying the wrong caller.
     events.serial += 1
-    let tag = "{\"id\":${events.serial},"
-    if events.context != 0 && m == "Runtime.evaluate" {
-        let obj = params.encode()
-        wire(fd,"$tag\"method\":\"Runtime.evaluate\",\"params\":{\"contextId\":${events.context},${obj[1..obj.len()]}}")?
-    } else { wire(fd,"$tag${req[8..req.len()]}")? }
-    let end = std.sys.Clock.now()+16000000000
+    let obj = params.encode()
+    if !obj.starts_with("{") { return true }
+    let budget: u64 = 16000
+    if m == "Runtime.evaluate" {
+        if (try params.get("timeout")) is .Ok(limit) { budget = std.num.min(budget,limit.as_u64() ?? budget) }
+        if events.context != 0 {
+            let suffix = if obj.len() == 2 { "}" } else { ",${obj[1..obj.len()]}" }
+            obj = "{\"contextId\":${events.context}$suffix"
+        }
+    }
+    wire(fd,"{\"id\":${events.serial},\"method\":${std.json.encode(m)},\"params\":$obj}")?
+    let end = std.sys.Clock.now()+budget*1000000
     let done = false
     while std.sys.Clock.now() < end {
         let raw = next_packet(fd,mut rx,mut msg)?
         if raw == "closed" { break }
         if raw.is_empty() { if !ready(fd,end)? { break }; continue }
-        if raw.starts_with(tag) {
-            if m != "Tracing.end" || raw.contains("\"error\":") {
+        let doc = std.json.Doc.parse(raw) ?? continue
+        let root = doc.root()
+        if root.get("id") is .Some(reply_id) {
+            if reply_id.encode() != "${events.serial}" { continue }
+            if m != "Tracing.end" || root.get("error") is .Some(_) {
                 std.sys.Net.send(client,"$raw\n")?
                 return true
             }
             done = true
         } else {
             event(fd,mut events,raw)?
-            if !events.dialog.is_empty() && m != "Page.handleJavaScriptDialog" && raw.contains("Page.javascriptDialogOpening") {
+            if !events.dialog.is_empty() && m != "Page.handleJavaScriptDialog" && state_field(root,"method") == "Page.javascriptDialogOpening" {
                 std.sys.Net.send(client,"{\"result\":{\"result\":{\"value\":\"\"}}}\n")?
                 return true
             }
@@ -256,16 +299,20 @@ priv fn handle(fd: std.os.Fd, client: std.os.Fd, mut rx: std.bytes.Bytes, mut ms
         if done && !events.tracing {
             let rows = std.text.join(events.trace,",")
             events.trace = []
-            std.sys.Net.send(client,"{\"result\":{\"traceEvents\":[$rows]}}\n")?
+            std.sys.Net.send(client,"{\"result\":{\"traceEvents\":[$rows],\"droppedEvents\":${events.dropped}}}\n")?
             return true
         }
     }
     std.sys.Net.send(client,"{}\n") ?? ()
-    false
+    m == "Runtime.evaluate"
 }
 
 priv fn serve(port: u16,id: str) -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let path = sock(port,id)
+    let guard = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$path.lock"),.ReadWriteCreateNoFollow,384)?
+    defer { std.sys.Fs.close(move guard) ?? () }
+    std.sys.Fs.lock(guard,.ExclusiveNonBlocking)?
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
     defer { std.sys.Net.close_quiet(move fd) }
     let key = std.enc.base64_str(std.sys.Random.bytes(16) ?? return 1,.Standard)
@@ -288,17 +335,24 @@ priv fn serve(port: u16,id: str) -> u8 needs { std.sys.Poll, std.sys.Env, std.sy
     std.sys.Net.set_nonblocking(listener,true)?
     let msg = std.bytes.Bytes.new()
     let events = Events {}
+    events.refs.next = reserve_refs()?
     let poller = std.sys.Poll.open()?
     defer { std.sys.Poll.close(mut poller) ?? () }
     std.sys.Poll.register_fd(mut poller,listener.borrow(),std.sys.Token { raw: 1 },std.sys.Interest.of(.Readable))?
     std.sys.Poll.register_fd(mut poller,fd.borrow(),std.sys.Token { raw: 2 },std.sys.Interest.of(.Readable))?
     let notifications: Vec<std.sys.PollEvent> = []
     let last = std.sys.Clock.now()
+    let burst: u64 = 0
     while std.sys.Clock.now()-last < 1800000000000 {
         let packet = next_packet(fd,mut rx,mut msg)?
-        if packet == "closed" || packet.starts_with("{\"method\":\"Inspector.detached\"") { break }
-        if !packet.is_empty() { event(fd,mut events,packet)?; continue }
-        let _ = std.sys.Poll.wait(mut poller,mut notifications,.Some(30000000000))?
+        if packet == "closed" { break }
+        if !packet.is_empty() {
+            event(fd,mut events,packet)?
+            burst += 1
+            if burst < 32 { continue }
+        }
+        burst = 0
+        let _ = std.sys.Poll.wait(mut poller,mut notifications,.Some(if packet.is_empty() { 30000000000 } else { 0 }))?
         let pending = false
         for ev in notifications {
             if ev.token.raw == 2 && (ev.hangup || ev.error) { return 0 }
@@ -314,7 +368,7 @@ priv fn serve(port: u16,id: str) -> u8 needs { std.sys.Poll, std.sys.Env, std.sy
     0
 }
 
-priv fn ready(fd: std.os.Fd, end: u64) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Clock } fails { std.sys.IoError } {
+priv fn ready(fd: std.os.Fd, end: u64) -> bool needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let now = std.sys.Clock.now()
     if now >= end { return false }
     let p = std.sys.Poll.open()?
@@ -323,4 +377,27 @@ priv fn ready(fd: std.os.Fd, end: u64) -> bool needs { std.sys.Poll, std.sys.Uni
         let events: Vec<std.sys.PollEvent> = []
         let n = std.sys.Poll.wait(mut p,mut events,.Some(end-now))?
         n > 0 && events[0].readable && !events[0].error
+}
+
+priv fn locked(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let guard = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.ReadWriteCreateNoFollow,384)?
+    defer { std.sys.Fs.close(move guard) ?? () }
+    std.sys.Fs.lock(guard,.ExclusiveNonBlocking) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return true,
+        other => fail other,
+    }
+    false
+}
+
+priv fn reserve_refs() -> u64 needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let file = "${home()}/refs"
+    let guard = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$file.lock"),.ReadWriteCreateNoFollow,384)?
+    defer { std.sys.Fs.close(move guard) ?? () }
+    std.sys.Fs.lock(guard,.Exclusive)?
+    let start: u64 = 1
+    if std.sys.Fs.exists(file)? {
+        start = std.num.parse_u64(std.sys.Fs.read_text(file) ?? "") ?? fail std.sys.IoError { kind: .Invalid, path: file.clone() }
+    }
+    std.sys.Fs.write_atomic(file,std.bytes.of_str("${start+1000000}"))?
+    start
 }

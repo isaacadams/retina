@@ -2,7 +2,16 @@ namespace retina
 
 // A loopback, read-only viewer. A per-launch capability URL protects both
 // the viewer and WebSocket against unrelated sites and other local clients.
-priv fn viewer(client: std.os.Fd, port: u16, id: str, info: str, addr: str, token: str) needs { std.sys.Fs, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError } {
+priv struct Viewer {
+    info: str
+    addr: str
+    token: str
+}
+
+priv fn viewer(client: std.os.Fd, port: u16, id: str, config: Viewer) needs { std.sys.Fs, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let info = config.info
+    let addr = config.addr
+    let token = config.token
     let rx = std.bytes.Bytes.new()
     let until = std.sys.Clock.now()+2000000000
     let ws = false
@@ -43,6 +52,9 @@ priv fn viewer(client: std.os.Fd, port: u16, id: str, info: str, addr: str, toke
 
 priv fn stream_server(port: u16,id: str,n: u16) -> u8 needs { std.sys.Fs, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError } {
     let info = "${home()}/$port-$id.stream"
+    let guard = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$info.lock"),.ReadWriteCreateNoFollow,384)?
+    defer { std.sys.Fs.close(move guard) ?? () }
+    std.sys.Fs.lock(guard,.ExclusiveNonBlocking)?
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(n),std.sys.ListenOptions { backlog: 4 })?
     defer { std.sys.Net.close_quiet(move listener) }
     let addr = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -54,7 +66,7 @@ priv fn stream_server(port: u16,id: str,n: u16) -> u8 needs { std.sys.Fs, std.sy
     while (std.sys.Fs.read_text(info) ?? "") == link && std.sys.Fs.exists(sock(port,id))? {
         if !ready(listener,std.sys.Clock.now()+300000000)? { continue }
         let client = std.sys.Net.accept(listener)?
-        viewer(client,port,id,info,addr,token) ?? ()
+        viewer(client,port,id,Viewer { info: info.clone(), addr: addr.clone(), token: token.clone() }) ?? ()
         std.sys.Net.close_quiet(move client)
     }
     0
@@ -64,8 +76,17 @@ priv fn streaming(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Fs, std.s
     let info = "${home()}/$port-$id.stream"
     let action = if a[0] == "dashboard" { "enable" } else if a.len() >= 2 { a[1].clone() } else { "status" }
     let link = std.sys.Fs.read_text(info) ?? ""
+    if !link.is_empty() && !locked("$info.lock")? {
+        std.sys.Fs.remove(info)?
+        link = ""
+    }
     if action == "disable" {
         if !link.is_empty() { std.sys.Fs.remove(info)? }
+        for i in 0..100 {
+            if !locked("$info.lock")? { return 0 }
+            std.sys.Clock.sleep(std.time.millis(15))
+        }
+        if locked("$info.lock")? { return error("viewer still stopping") }
         return 0
     }
     if action == "enable" {

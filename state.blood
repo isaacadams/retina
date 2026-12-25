@@ -2,7 +2,7 @@ namespace retina
 
 // Validate CDP transport, protocol errors and remote exceptions in one place.
 // The empty string signals failure. Successful CDP results are always objects.
-priv fn state_rpc(port: u16, id: str, method: str, params: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn state_rpc(port: u16, id: str, method: str, params: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let raw = cdp(port,id,method,params)?
     let doc = std.json.Doc.parse(raw) ?? return ""
     let result = doc.root().get("result") ?? return ""
@@ -22,71 +22,18 @@ priv fn state_field(node: std.json.DocNode, key: str) -> str {
     value.as_str() ?? ""
 }
 
-priv fn state_frame(port: u16, id: str, key: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn state_frame(port: u16, id: str, key: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let doc = std.json.Doc.parse(state_rpc(port,id,"Page.getFrameTree","{}")?) ?? return ""
     let tree = doc.root().get("frameTree") ?? return ""
     let frame = tree.get("frame") ?? return ""
     state_field(frame,key)
 }
 
-priv fn cookie_command(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
-    if a.len() == 1 || (a.len() == 2 && a[1] == "get") {
-        let doc = std.json.Doc.parse(state_rpc(port,id,"Network.getAllCookies","{}")?) ?? return error("cannot read cookies")
-        let rows = doc.root().get("cookies") ?? return error("missing cookies")
-        if a[0] == "__cookies_json" {
-            std.sys.Stdio.write_out("{\"cookies\":${rows.encode()}}\n")?
-            return 0
-        }
-        let it = rows.elems()
-        while it.next(rows) is .Some(row) {
-            std.sys.Stdio.write_out("${state_field(row,"name")}=${state_field(row,"value")}\n")?
-        }
-        return 0
-    }
-    if a.len() == 2 && a[1] == "clear" { return state_done(state_rpc(port,id,"Network.clearBrowserCookies","{}")?)? }
-    if a.len() < 4 || a[1] != "set" { return error("cookies [get | clear | set NAME VALUE ...]") }
-    let params = std.json.object()
-    params.push("name",std.json.Value.Str { value: a[2].clone() })
-    params.push("value",std.json.Value.Str { value: a[3].clone() })
-    let i: u64 = 4
-    let address = false
-    let seen = Set.new<str>()
-    while i < a.len() {
-        let key = match a[i] {
-            "--httpOnly" | "--http-only" => "httpOnly",
-            "--secure" => "secure",
-            "--same-site" | "--sameSite" => "sameSite",
-            "--url" => "url",
-            "--domain" => "domain",
-            "--path" => "path",
-            "--expires" => "expires",
-            _ => return error("unknown cookie option"),
-        }
-        if !seen.insert(key.clone()) { return error("duplicate cookie option") }
-        i += 1
-        if key == "secure" || key == "httpOnly" {
-            params.push(key,std.json.Value.Bool { value: true })
-            continue
-        }
-        if i >= a.len() { return error("cookie option needs a value") }
-        let value = a[i]
-        if key == "domain" || key == "url" { address = true }
-        if key == "sameSite" && value != "Strict" && value != "Lax" && value != "None" { return error("expected Strict, Lax or None") }
-        if key == "expires" {
-            let n = std.num.parse_u64(value) ?? return error("expected Unix seconds")
-            params.push(key,(std.json.Doc.parse("$n") ?? return error("invalid timestamp")).root().to_value())
-        } else { params.push(key,std.json.Value.Str { value: value.clone() }) }
-        i += 1
-    }
-    if !address { params.push("url",std.json.Value.Str { value: state_frame(port,id,"url")? }) }
-    state_done(state_rpc(port,id,"Network.setCookie",std.json.ObjectBuilder.finish(move params).encode())?)?
-}
-
 priv fn storage_id(origin: str, local: bool) -> str {
     "{\"securityOrigin\":${std.json.encode(origin)},\"isLocalStorage\":$local}"
 }
 
-priv fn storage_command(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn storage_command(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     if a.len() < 2 || (a[1] != "local" && a[1] != "session") { return error("storage local|session [get [KEY]|KEY|set KEY VALUE|clear]") }
     let origin = state_frame(port,id,"securityOrigin")?
     if origin.is_empty() || origin == "://" { return error("storage requires a page origin") }
@@ -135,7 +82,7 @@ priv fn storage_command(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.P
     0
 }
 
-priv fn state_commands(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+priv fn state_commands(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     if a[0] == "state" { return state_file(port,id,a)? }
     if a[0] == "set" { return state_setting(port,id,a)? }
     if a[0] == "clipboard" { return state_clipboard(port,id,a)? }
@@ -146,9 +93,8 @@ priv fn state_commands(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll
     126
 }
 
-// Use DOMStorage so page scripts cannot intercept state export or change
-// a restore's destination by overriding window.localStorage.
-priv fn state_entries(port: u16, id: str, sid: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+// Read via DOMStorage so page scripts cannot override storage access.
+priv fn state_entries(port: u16, id: str, sid: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let doc = std.json.Doc.parse(state_rpc(port,id,"DOMStorage.getDOMStorageItems","{\"storageId\":$sid}")?) ?? return ""
     let rows = doc.root().get("entries") ?? return ""
     let result = "["
@@ -163,109 +109,7 @@ priv fn state_entries(port: u16, id: str, sid: str) -> str needs { std.sys.Poll,
     result
 }
 
-priv fn state_file(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
-    if a.len() < 2 { return error("state save|load|show|list|clear|clean|rename") }
-    let management = a[1] == "list" || a[1] == "clear" || a[1] == "clean" || a[1] == "rename"
-    let named = a.len() == 4 && a[2] == "--name"
-    let shortcut = a.len() == 3 && a[1] == "show" && state_name(a[2]) && !std.sys.Fs.exists(a[2])?
-    let managed = named || shortcut
-    let dir = "${home()}/states"
-    if management || managed {
-        if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir,448) ?? () }
-        let info = std.sys.Fs.lstat(dir)?
-        if info.kind != .Dir || (info.mode & 63) != 0 { return error("use a private state directory") }
-        // Hold the same lock over selection, validation and mutation. In
-        // particular a parallel save cannot replace a file during cleanup.
-        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$dir/.lock"),.ReadWriteCreateNoFollow,384)?
-        defer { std.sys.Fs.close(move fd) ?? () }
-        let meta = std.sys.Fs.stat_fd(fd)?
-        if meta.kind != .File || meta.nlink != 1 || (meta.mode & 63) != 0 { return error("invalid state lock") }
-        std.sys.Fs.lock(fd,.Exclusive)?
-        if management { return state_manage(dir,a)? }
-        return state_transfer(port,id,a,dir,named,true)?
-    }
-    state_transfer(port,id,a,dir,false,false)?
-}
-
-priv fn state_transfer(port: u16,id: str,a: Vec<str>,dir: str,named: bool,managed: bool) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
-    if (a[1] != "save" && a[1] != "load" && a[1] != "show") || (!named && (a.len() != 3 || a[2].starts_with("-"))) {
-        return error("state save|load|show PATH or --name NAME")
-    }
-    if std.sys.Env.var("AGENT_BROWSER_ENCRYPTION_KEY").is_some() { return error("encrypted state is unsupported, refusing plaintext fallback") }
-    let path = a[2].clone()
-    if managed {
-        let name = if named { a[3].clone() } else { a[2].clone() }
-        if !state_name(name) { return error("invalid managed state name") }
-        path = "$dir/state-$name.json"
-        if std.sys.Fs.exists(path)? && !state_owned(path)? { return error("refusing unmanaged file") }
-    }
-    if a[1] == "save" {
-        let origin = state_frame(port,id,"securityOrigin")?
-        let doc = std.json.Doc.parse(state_rpc(port,id,"Network.getAllCookies","{}")?) ?? return error("cannot read cookies")
-        let cookies = doc.root().get("cookies") ?? return error("missing cookies")
-        let origins = ""
-        if origin.starts_with("http://") || origin.starts_with("https://") {
-            let local = state_entries(port,id,storage_id(origin,true))?
-            let session = state_entries(port,id,storage_id(origin,false))?
-            if local.is_empty() || session.is_empty() { return error("cannot export web storage") }
-            origins = "{\"origin\":${std.json.encode(origin)},\"localStorage\":$local,\"sessionStorage\":$session}"
-        }
-        let marker = if managed { "\"retinaManagedState\":\"v1\"," } else { "" }
-        let data = "{$marker\"cookies\":${cookies.encode()},\"origins\":[$origins]}"
-        if data.len() > 16_777_216 { return error("state exceeds 16 MiB") }
-        if std.sys.Fs.exists(path)? {
-            let meta = std.sys.Fs.lstat(path)?
-            if meta.kind != .File || (meta.mode & 63) != 0 || meta.nlink != 1 { return error("use a private state file") }
-        }
-        let bytes = std.bytes.Bytes.new()
-        bytes.push_str(data)
-        std.sys.Fs.write(path,std.bytes.Bytes.into_vec(move bytes))?
-        std.sys.Stdio.write_out("✓ State saved to $path\n")?
-        return 0
-    }
-    let raw = std.sys.Fs.read_regular_bounded_nofollow(path,16_777_216)?
-    let doc = std.json.Doc.parse_bytes(raw.view_of()) ?? return error("invalid state JSON")
-    let cookies = doc.root().get("cookies") ?? return error("missing cookies")
-    let origins = doc.root().get("origins") ?? return error("missing origins")
-    if !cookies.is_array() || !origins.is_array() { return error("expected arrays of cookies and origins") }
-    if a[1] == "show" {
-        std.sys.Stdio.write_out("${cookies.len()} cookies, ${origins.len()} origins\n")?
-        return 0
-    }
-    let origin = state_frame(port,id,"securityOrigin")?
-    if origins.len() > 1 { return error("only single-origin state files supported") }
-    if origins.at(0) is .Some(entry) {
-        if origin.is_empty() || state_field(entry,"origin") != origin { return error("open the saved origin before loading state") }
-        for key in ["localStorage","sessionStorage"] {
-            let rows = entry.get(key) ?? continue
-            if !rows.is_array() { return error("invalid storage array") }
-            let it = rows.elems()
-            while it.next(rows) is .Some(row) {
-                let k = row.get("name") ?? return error("missing key")
-                let v = row.get("value") ?? return error("missing value")
-                if !k.is_str() || !v.is_str() { return error("invalid storage item") }
-            }
-        }
-    }
-    if cookies.len() > 0 && state_rpc(port,id,"Network.setCookies","{\"cookies\":${cookies.encode()}}")?.is_empty() { return error("cannot load cookies") }
-    if origins.at(0) is .Some(entry) {
-        for key in ["localStorage","sessionStorage"] {
-            let rows = entry.get(key) ?? continue
-            let sid = storage_id(origin,key == "localStorage")
-            let it = rows.elems()
-            while it.next(rows) is .Some(row) {
-                let k = row.get("name") ?? return error("missing key")
-                let v = row.get("value") ?? return error("missing value")
-                let params = "{\"storageId\":$sid,\"key\":${k.encode()},\"value\":${v.encode()}}"
-                if state_rpc(port,id,"DOMStorage.setDOMStorageItem",params)?.is_empty() { return error("storage restore incomplete") }
-            }
-        }
-    }
-    std.sys.Stdio.write_out("✓ State loaded from $path\n")?
-    0
-}
-
-priv fn state_device(port: u16, id: str, name: str) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn state_device(port: u16, id: str, name: str) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let dims: Vec<u64> = match name {
         "iPhone 12" | "iPhone 13" | "iPhone 14" => [390,844,3],
         "iPhone 15" | "iPhone 16" => [393,852,3],
@@ -285,7 +129,7 @@ priv fn state_device(port: u16, id: str, name: str) -> u8 needs { std.sys.Poll, 
     state_done(state_rpc(port,id,"Emulation.setTouchEmulationEnabled","{\"enabled\":true,\"maxTouchPoints\":5}")?)?
 }
 
-priv fn state_setting(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn state_setting(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     if a.len() < 2 { return error("missing setting") }
     let key = a[1]
     let method = ""
@@ -326,28 +170,38 @@ priv fn state_setting(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Pol
         method = "Network.emulateNetworkConditions"
         params = "{\"offline\":$offline,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}"
     } else if key == "headers" && a.len() == 3 {
+        if a[2].len() > 32768 { return error("headers too large") }
         let doc = std.json.Doc.parse(a[2]) ?? return error("invalid JSON headers")
         let root = doc.root()
         if !root.is_object() { return error("expected headers object") }
         let it = root.fields()
+        let names = Set.new<str>()
         while it.next(root) is .Some(f) {
             let v = f.value.as_str() ?? return error("header values must be strings")
-            let k = f.key_str()
-            if k.is_empty() || k.contains("\r") || k.contains("\n") || k.contains(":") || v.contains("\r") || v.contains("\n") { return error("invalid header") }
+            let k = std.text.ascii_lower_str(f.key_str())
+            if !valid_header(k,v) || !names.insert(k.clone()) { return error("invalid, reserved or duplicate header") }
         }
-        if state_rpc(port,id,"Network.enable","{}")?.is_empty() { return error("cannot enable Network") }
-        method = "Network.setExtraHTTPHeaders"
-        params = "{\"headers\":${root.encode()}}"
+        if root.len() == 0 {
+            let result = state_rpc(port,id,"Retina.headers","{}")?
+            if result != "{}" { return state_done(result)? }
+            return state_done(state_rpc(port,id,"Fetch.disable","{}")?)?
+        }
+        let origin = state_frame(port,id,"securityOrigin")?
+        if !(origin.starts_with("http://") || origin.starts_with("https://")) { return error("open an HTTP(S) page first") }
+        if state_rpc(port,id,"Fetch.enable","{}")?.is_empty() { return error("cannot intercept requests") }
+        method = "Retina.headers"
+        params = "{\"origin\":${std.json.encode(origin)},\"headers\":${root.encode()}}"
     } else { return error("set viewport|device|geo|offline|headers|media") }
     state_done(state_rpc(port,id,method,params)?)?
 }
 
-priv fn state_route(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn state_route(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     if a[1] == "unroute" {
         if a.len() > 3 { return error("network unroute [URL]") }
         let url = if a.len() == 3 { a[2].clone() } else { "" }
-        if state_rpc(port,id,"Retina.unroute","{\"url\":${std.json.encode(url)}}")?.is_empty() { return error("cannot remove route") }
-        if url.is_empty() { return state_done(state_rpc(port,id,"Fetch.disable","{}")?)? }
+        let result = state_rpc(port,id,"Retina.unroute","{\"url\":${std.json.encode(url)}}")?
+        if result.is_empty() { return error("cannot remove route") }
+        if url.is_empty() && result == "{}" { return state_done(state_rpc(port,id,"Fetch.disable","{}")?)? }
         return state_done("{}")?
     }
     let abort = a.len() == 4 && a[3] == "--abort"
@@ -359,7 +213,7 @@ priv fn state_route(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll,
     state_done(state_rpc(port,id,"Fetch.enable","{}")?)?
 }
 
-priv fn state_clipboard(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn state_clipboard(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     if state_rpc(port,id,"Page.bringToFront","{}")?.is_empty() { return error("cannot focus tab") }
     if a.len() == 2 && (a[1] == "copy" || a[1] == "paste") {
         let key = if a[1] == "copy" { "c" } else { "v" }
@@ -378,148 +232,4 @@ priv fn state_clipboard(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.P
     let text = state_field(result,"value")
     std.sys.Stdio.write_out("$text\n")?
     0
-}
-
-// Named states live separately from live session pointers. Only files created
-// through --name are eligible for managed deletion or renaming.
-priv fn state_name(name: str) -> bool {
-    !name.starts_with("-") && valid(name.replace("_","-"))
-}
-
-priv fn state_owned(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    let meta = std.sys.Fs.lstat(path)?
-    if meta.kind != .File || (meta.mode & 63) != 0 || meta.nlink != 1 || meta.len > 16777216 { return false }
-    let raw = std.sys.Fs.read_regular_bounded_nofollow(path,16777216)?
-    let doc = std.json.Doc.parse_bytes(raw.view_of()) ?? return false
-    state_field(doc.root(),"retinaManagedState") == "v1"
-}
-
-priv fn state_manage(dir: str, a: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
-    let list = a.len() == 2 && a[1] == "list"
-    let clean = a.len() == 4 && a[1] == "clean" && a[2] == "--older-than"
-    let clear = a.len() == 3 && a[1] == "clear"
-    let rename = a.len() == 4 && a[1] == "rename"
-    if !(list || clean || clear || rename) { return error("state list | clear NAME|--all | clean --older-than DAYS | rename OLD NEW") }
-    let target = ""
-    if rename || (clear && a[2] != "--all") {
-        if !state_name(a[2]) { return error("invalid managed state name") }
-        target = a[2].clone()
-    }
-    if rename && !state_name(a[3]) { return error("invalid destination state name") }
-    let cutoff: i64 = 0
-    if clean {
-        let days = std.num.parse_u64(a[3]) ?? 0
-        if days == 0 || days > 36500 { return error("expected 1 to 36500 days") }
-        cutoff = std.time.wall_ns() - days.to_i64()*86400000000000
-    }
-    let names: Vec<str> = []
-    let destination = if rename { "state-${a[3]}.json" } else { "" }
-    for file in std.sys.Fs.list(dir)? {
-        if rename && file.name == destination { return error("destination already exists") }
-        if !file.name.starts_with("state-") || !file.name.ends_with(".json") || file.name.len() <= 11 { continue }
-        let name = file.name[6..file.name.len()-5]
-        if !state_name(name) || (!target.is_empty() && target != name) { continue }
-        let path = "$dir/${file.name}"
-        if clean && std.sys.Fs.lstat(path)?.modified.ns >= cutoff { continue }
-        if state_owned(path)? { names.push(name.clone()) }
-    }
-    names.sort()
-    if names.is_empty() && !target.is_empty() { return error("managed state not found") }
-    for name in names {
-        let path = "$dir/state-$name.json"
-        if list { std.sys.Stdio.write_out("$name\n")? }
-        else if rename { std.sys.Fs.rename(path,"$dir/$destination")? }
-        else { std.sys.Fs.remove(path)? }
-    }
-    if !list { std.sys.Stdio.write_out("${names.len()} managed states updated\n")? }
-    0
-}
-
-// Imports never take a new target URL. An optional --origin must exactly
-// match the active frame. Bind every item to the current host, and never
-// silently drop Secure, HttpOnly, SameSite, path or expiry restrictions.
-priv fn cookie_pair(name: str, value: str) -> bool {
-    if name.is_empty() || name.len() + value.len() > 4096 { return false }
-    for c in name.chars() {
-        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == 45 || c == 95 || c == 46) { return false }
-    }
-    for c in value.chars() {
-        if c < 33 || c > 126 || c == 34 || c == 44 || c == 59 || c == 92 { return false }
-    }
-    true
-}
-
-priv fn cookie_import(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
-    if (a.len() != 4 && a.len() != 6) || (a[2] != "--header" && a[2] != "--file") { return error("cookies import --header TEXT|--file PATH [--origin ORIGIN]") }
-    let origin = state_frame(port,id,"securityOrigin")?
-    if !(origin.starts_with("https://") || origin.starts_with("http://")) { return error("open an HTTP(S) page first") }
-    if a.len() == 6 && (a[4] != "--origin" || origin != a[5]) { return error("origin mismatch") }
-    let host = origin.split("://")[1].split(":")[0].clone()
-    let url = std.json.encode("$origin/")
-    let source = a[3].clone()
-    if a[2] == "--file" {
-        let raw = std.sys.Fs.read_regular_bounded_nofollow(a[3],1048576)?
-        source = std.text.from_utf8(std.bytes.Bytes.into_vec(move raw)) ?? return error("expected a UTF-8 cookie file")
-    }
-    source = source.trim()
-    let rows: Vec<str> = []
-    let names = Set.new<str>()
-    if a[2] == "--file" && (source.starts_with("[") || source.starts_with("{")) {
-        let doc = std.json.Doc.parse(source) ?? return error("invalid cookie JSON")
-        let root = doc.root()
-        if root.get("origin") is .Some(o) && (o.as_str() ?? "") != origin { return error("cookie origin mismatch") }
-        let list = root.get("cookies") ?? root
-        if !list.is_array() || list.len() > 256 { return error("expected at most 256 cookies") }
-        let it = list.elems()
-        while it.next(list) is .Some(row) {
-            let name = state_field(row,"name")
-            let val = row.get("value") ?? return error("missing cookie value")
-            let value = val.as_str() ?? return error("invalid cookie value")
-            if !cookie_pair(name,value) || !names.insert(name.clone()) { return error("invalid or duplicate cookie") }
-            let attrs = ""
-            let fields = row.fields()
-            let seen = Set.new<str>()
-            while fields.next(row) is .Some(f) {
-                let key = f.key_str()
-                if !seen.insert(key.clone()) { return error("duplicate cookie attribute") }
-                if key == "name" || key == "value" || key == "size" || key == "session" || key == "priority" || key == "sourceScheme" || key == "sourcePort" { continue }
-                if key == "domain" {
-                    if (f.value.as_str() ?? "") != host || host.starts_with("[") { return error("cookie domain mismatch") }
-                    continue
-                }
-                if key == "url" || key == "origin" {
-                    let address = f.value.as_str() ?? ""
-                    if address != origin && address != "$origin/" { return error("cookie URL mismatch") }
-                    continue
-                }
-                if key == "path" {
-                    if !(f.value.as_str() ?? "").starts_with("/") { return error("invalid cookie path") }
-                } else if key == "httpOnly" || key == "secure" {
-                    let flag = f.value.as_bool() ?? return error("invalid cookie flag")
-                    if key == "secure" && flag && !origin.starts_with("https://") { return error("secure cookie requires HTTPS") }
-                } else if key == "sameSite" {
-                    let policy = f.value.as_str() ?? ""
-                    if policy != "Lax" && policy != "Strict" && policy != "None" { return error("invalid SameSite") }
-                } else if key == "expires" {
-                    let stamp = f.value.as_f64() ?? return error("invalid expiry")
-                    if stamp < 0.0 && stamp != -1.0 { return error("invalid expiry") }
-                } else { return error("unsupported cookie attribute") }
-                attrs.push(",${std.json.encode(key)}:${f.value.encode()}")
-            }
-            rows.push("{\"name\":${std.json.encode(name)},\"value\":${std.json.encode(value)},\"url\":$url$attrs}")
-        }
-    } else {
-        if source.len() > 65536 || source.contains("\r") || source.contains("\n") { return error("expected a single Cookie header") }
-        if source.starts_with("Cookie:") || source.starts_with("cookie:") { source = source[7..source.len()].trim() }
-        for token in source.split(";") {
-            let k = token.find("=") ?? return error("expected NAME=VALUE")
-            let name = token[0..k].trim()
-            let value = token[k+1..token.len()].trim()
-            if !cookie_pair(name,value) || !names.insert(name.clone()) || rows.len() >= 256 { return error("invalid, duplicate or excessive cookies") }
-            rows.push("{\"name\":${std.json.encode(name)},\"value\":${std.json.encode(value)},\"url\":$url}")
-        }
-    }
-    if rows.is_empty() { return error("expected at least one cookie") }
-    let body = "{\"cookies\":[${std.text.join(rows,",")}]}"
-    state_done(state_rpc(port,id,"Network.setCookies",body)?)?
 }

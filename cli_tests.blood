@@ -1,0 +1,24 @@
+namespace retina
+
+test "batch operands quote without expansion" {
+    let words = batch_words("fill '#field' \"\" 'foo'")
+    assert words.len() == 4 && words[2].is_empty() && words[3] == "foo"
+    assert batch_words("fill 'bad").is_empty()
+}
+
+test "HAR strips URL credentials and parameters" {
+    assert har_url("https://name:pw@example.org/path?q=private#secret")=="https://example.org/path"
+    assert har_url("data:text/plain,secret").is_empty()
+    assert har_date(1234)=="1970-01-01T00:00:01.234Z"
+}
+
+test "reject invalid recording chunks" {
+    assert movie_payload("not a WebP").is_empty()
+    assert movie_payload("RIFFxxxxWEBPVP8 xxxxxxxxxxxxxxxxxxxxxxxx").is_empty()
+}
+
+test "session names and terminal control handling" {
+    assert !valid("../url")
+    assert valid("session-2")
+    assert terminal_text("one\rtwo") == "one�two"
+}

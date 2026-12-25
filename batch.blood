@@ -70,7 +70,30 @@ priv fn batch_failure(msg: str, json: bool) -> u8 needs { std.sys.Stdio } fails 
     1
 }
 
-priv fn wrapped(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+priv struct Invocation {
+    options: Vec<str>
+    operands: Vec<str>
+}
+
+priv struct CommandResult {
+    code: u8
+    out: str
+    detail: str
+    truncated: bool
+}
+
+priv fn capture_result(request: Invocation, input: str) -> CommandResult needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Fs } {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(input)
+        let code = execute(request) ?? error("command I/O failed")
+        let out = std.sys.Stdio.Capture.stdout_text() ?? ""
+        let detail = std.sys.Stdio.Capture.stderr_text() ?? ""
+        let truncated = out.len()+detail.len() > 16777216
+        CommandResult { code, out: move out, detail: move detail, truncated }
+    }
+}
+
+priv fn wrapped(args: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let prefix: Vec<str> = []
     let operands: Vec<str> = []
     let json = false
@@ -82,7 +105,7 @@ priv fn wrapped(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, st
         let x = args[i]
         i += 1
         if literal { operands.push(x.clone()); continue }
-        if x == "--" { literal = true; operands.push(x.clone()); continue }
+        if x == "--" { literal = true; if !operands.is_empty() { operands.push(x.clone()) }; continue }
         if x == "--json" { json = true; continue }
         if x == "--session" || x == "--cdp" || x == "--args" || x == "--profile" || x == "--proxy" || x == "--init-script" || x == "--user-agent" || x == "--executable-path" {
             if i == args.len() { return batch_failure("missing global option value",json)? }
@@ -98,9 +121,11 @@ priv fn wrapped(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, st
         }
         operands.push(x.clone())
     }
-    if operands.is_empty() { return 126 }
+    if operands.is_empty() { return batch_failure("missing command",json)? }
     let batch = operands[0] == "batch"
-    if !batch && (!json || operands[0] == "snapshot") { return 126 }
+    if !batch && !json && (operands[0] == "__serve" || operands[0] == "__stream") {
+        return execute(Invocation { options: move prefix, operands: move operands })?
+    }
     if omit && !json { return error("--omit-command requires --json") }
     let commands: Vec<Vec<str>> = []
     if !batch { commands.push(operands.clone()) }
@@ -116,13 +141,14 @@ priv fn wrapped(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, st
     if commands.is_empty() || commands.len() > 1024 { return batch_failure("expected 1 to 1024 commands",json)? }
     // Validate every item before any side effects. Nested wrappers are disallowed.
     for cmd in commands {
-        if cmd.is_empty() || cmd[0].is_empty() || cmd[0].starts_with("-") || cmd[0] == "batch" || cmd[0] == "__serve" {
+        if cmd.is_empty() || cmd[0].is_empty() || cmd[0].starts_with("-") || cmd[0] == "batch" || cmd[0].starts_with("__") || cmd[0] == "mcp" {
             return batch_failure("invalid command or nested batch",json)?
         }
         if batch {
             for x in cmd {
                 if x == "--" { break }
-                if x == "--json" || x == "--session" || x == "--cdp" || x == "--profile" || x == "--proxy" || x == "--init-script" || x == "--user-agent" || x == "--executable-path" || x == "--args" || x == "--headed" {
+                if x == "--stdin" { return batch_failure("batch items cannot read stdin",json)? }
+                if x == "--auto-connect" || x == "--json" || x == "--session" || x == "--cdp" || x == "--profile" || x == "--proxy" || x == "--init-script" || x == "--user-agent" || x == "--executable-path" || x == "--args" || x == "--headed" {
                     return batch_failure("place global options outside batch items",json)?
                 }
                 if x == "--all" && (cmd[0] == "close" || cmd[0] == "quit" || cmd[0] == "exit") { return batch_failure("close --all cannot run in batch",json)? }
@@ -133,24 +159,19 @@ priv fn wrapped(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, st
     if batch && json { std.sys.Stdio.write_out("[")? }
     for n in 0..commands.len() {
         let cmd = commands[n]
-        let argv = prefix.clone()
-        for word in cmd { argv.push(word.clone()) }
-        if json && cmd[0] == "cookies" { argv[prefix.len()] = "__cookies_json" }
-        if json && cmd[0] == "storage" { argv[prefix.len()] = "__storage_json" }
+        let argv = cmd.clone()
+        if json && cmd[0] == "cookies" { argv[0] = "__cookies_json" }
+        if json && cmd[0] == "storage" { argv[0] = "__storage_json" }
         if json && cmd[0] == "snapshot" { argv.push("--json") }
-        let child = std.sys.Command { program: "/proc/self/exe", args: move argv, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 0 }
-        let result = std.sys.run_bytes(child,16777216) ?? {
-            if json {
-                if n > 0 { std.sys.Stdio.write_out(",")? }
-                let _ = batch_failure("unable to start command",true)?
-                if batch { std.sys.Stdio.write_out("]\n")? }
-                return 1
-            }
-            return error("unable to start command")
+        let input = ""
+        if !batch && cmd[0] == "eval" && cmd.len() == 2 && cmd[1] == "--stdin" {
+            let bytes = std.sys.Stdio.read_all_bytes(4194304) ?? return batch_failure("cannot read script",json)?
+            input = std.text.from_utf8(std.bytes.Bytes.into_vec(move bytes)) ?? return batch_failure("invalid UTF-8",json)?
         }
-        let ok = (result.status is .Code { code: 0 }) && !result.truncated
-        let output = batch_line(std.text.from_utf8_lossy(result.stdout.view_of()))
-        let detail = batch_line(std.text.from_utf8_lossy(result.stderr.view_of()))
+        let result = capture_result(Invocation { options: prefix.clone(), operands: move argv },input)
+        let ok = result.code == 0 && !result.truncated
+        let output = batch_line(result.out)
+        let detail = batch_line(result.detail)
         if !ok { failed = true }
         if json {
             if n > 0 { std.sys.Stdio.write_out(",")? }
@@ -163,8 +184,8 @@ priv fn wrapped(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, st
             std.sys.Stdio.write_out("{$tag$data,\"success\":$ok,\"error\":$reason}")?
         } else {
             if n > 0 { std.sys.Stdio.write_out("\n")? }
-            std.sys.Stdio.write_out(result.stdout.view_of())?
-            if !detail.is_empty() { std.sys.Stdio.eprintln(detail) }
+            if !result.truncated { std.sys.Stdio.write_out(terminal_text(result.out))? }
+            if !detail.is_empty() { std.sys.Stdio.eprintln(terminal_text(detail)) }
             if result.truncated { std.sys.Stdio.eprintln("output too large") }
         }
         if !ok && bail { break }
@@ -173,8 +194,12 @@ priv fn wrapped(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, st
     if failed { 1 } else { 0 }
 }
 
-test "batch operands quote without expansion" {
-    let words = batch_words("fill '#field' \"\" 'foo'")
-    assert words.len() == 4 && words[2].is_empty() && words[3] == "foo"
-    assert batch_words("fill 'bad").is_empty()
+
+priv fn terminal_text(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if (c < 32 && c != 10 && c != 9) || (c >= 127 && c <= 159) { out.push("�") }
+        else { std.text.push_char(mut out,c) }
+    }
+    out
 }

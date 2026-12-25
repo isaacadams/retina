@@ -1,0 +1,118 @@
+namespace retina
+
+// A selector resolves to a list, so count and strict actions share lookup.
+// Browser-side code receives operands as JSON. Only eval and wait --fn execute scripts.
+priv const LOOKUP: str = r#"
+const visible=e=>!!e?.isConnected && !!e.getClientRects().length && getComputedStyle(e).visibility!=="hidden";
+const enabled=e=>!e.matches(':disabled')&&!e.closest('[aria-disabled=true]');
+const checked=e=>e.checked===true||e.getAttribute('aria-checked')==='true';
+const list=s=>{
+ if(!s)return [];
+ if(/^@?e\d+$/.test(s)){
+   const e=ref(s);
+   if(!e?.isConnected||e.ownerDocument!==document)throw Error('stale reference');return [e];
+ }
+ if(s.startsWith('xpath=')||s.startsWith('//')||s.startsWith('(/')){
+   const x=document.evaluate(s.replace(/^xpath=/,''),document,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);
+   return Array.from({length:x.snapshotLength},(_,i)=>x.snapshotItem(i)).filter(e=>e.nodeType===1)
+ }
+ if(s.startsWith('text='))return byText(s.slice(5),false);
+ return Array.from(document.querySelectorAll(s.replace(/^css=/,'')));
+};
+const norm=s=>String(s??'').trim().replace(/\s+/g,' ');
+const matches=(s,q,exact)=>s!=null&&(exact?norm(s)===norm(q):norm(s).toLowerCase().includes(norm(q).toLowerCase()));
+const byText=(q,exact)=>Array.from(document.querySelectorAll('body,body *')).filter(e=>visible(e)&&matches(e.innerText,q,exact)&&!Array.from(e.children).some(c=>visible(c)&&matches(c.innerText,q,exact)));
+const label=e=>Array.from(e.labels||[]).map(l=>l.innerText).join(' ');
+const name=e=>e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')?.split(/\s+/).map(id=>document.getElementById(id)?.innerText).join(' ')||label(e)||e.alt||e.innerText||e.placeholder||e.title||e.value;
+const role=e=>e.getAttribute('role')||({A:e.hasAttribute('href')?'link':'',BUTTON:'button',SELECT:e.multiple?'listbox':'combobox',TEXTAREA:'textbox',INPUT:({checkbox:'checkbox',radio:'radio',reset:'button',submit:'button',button:'button',search:'searchbox',number:'spinbutton',range:'slider'})[e.type]||'textbox',IMG:'img',LI:'listitem',UL:'list',OL:'list',NAV:'navigation',MAIN:'main',FORM:'form',TABLE:'table',TR:'row',TD:'cell',OPTION:'option'})[e.tagName]||(/^H[1-6]$/.test(e.tagName)?'heading':'');
+const find=([kind,q,filter,exact,selector])=>{
+ if(kind==='text')return byText(q,exact);
+ if(['first','last','nth'].includes(kind))return [list(kind==='nth'?selector:q).at(kind==='first'?0:kind==='last'?-1:Number(q))].filter(Boolean);
+ return Array.from(document.querySelectorAll('*')).filter(e=>{
+  if(kind==='role')return role(e).toLowerCase()===q.toLowerCase()&&(!filter||matches(name(e),filter,exact))&&visible(e);
+  if(kind==='testid')return e.getAttribute('data-testid')===q;
+  if(kind==='label')return matches(label(e)||e.getAttribute('aria-label'),q,exact);
+  return matches(e.getAttribute(kind),q,exact)
+ })
+};
+const one=els=>{if(els.length!==1)throw Error(els.length?'ambiguous selector':'no matching element');return els[0]};
+"#
+
+priv fn is_ref(selector:str) -> bool {
+    let start:u64=if selector.starts_with("@e") { 2 } else if selector.starts_with("e") { 1 } else { return false }
+    if selector.len()<=start { return false }
+    for i in start..selector.len() {
+        if selector.byte(i)<48 || selector.byte(i)>57 { return false }
+    }
+    true
+}
+
+// Only operands that are selectors can be refs. Pass each node as a remote
+// object, keeping the binding local to this invocation (including drag pairs).
+priv fn act_request(port:u16,id:str,js:str,selectors:Vec<str>,by_value:bool,ms:u64) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
+    let keys:Vec<str>=[]
+    let objects:Vec<str>=[]
+    defer {
+        release_refs(port,id,objects)
+    }
+    for selector in selectors {
+        if !is_ref(selector) || keys.contains(selector) { continue }
+        let obj=resolve_ref(port,id,selector)?
+        if obj.is_empty() { return "" }
+        keys.push(selector.clone())
+        objects.push("{\"objectId\":${std.json.encode(obj)}}")
+    }
+    let options="\"awaitPromise\":true,\"userGesture\":true,\"returnByValue\":$by_value"
+    if objects.is_empty() {
+        if ms>0 { options.push(",\"timeout\":$ms") }
+        return cdp(port,id,"Runtime.evaluate","{$options,\"expression\":${std.json.encode(js)}}")?
+    }
+    let target=objects[0]
+    let fn_body="function(...nodes){const ref=s=>s===${std.json.encode(keys[0])}?nodes[0]:"
+    if keys.len()==2 { fn_body.push("s===${std.json.encode(keys[1])}?nodes[1]:") }
+    fn_body.push("null;return $js}")
+    let params="{$options,${target[1..target.len()-1]},\"arguments\":[${std.text.join(objects,",")}],\"functionDeclaration\":${std.json.encode(fn_body)}}"
+    cdp(port,id,"Runtime.callFunctionOn",params)?
+}
+
+priv fn act_eval(port:u16,id:str,js:str,selectors:Vec<str>,ms:u64) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
+    let raw=act_request(port,id,js,selectors,true,ms)?
+    let doc = std.json.Doc.parse(raw) ?? return ""
+    let result = doc.root().get("result") ?? return ""
+    if result.get("exceptionDetails").is_some() { return "" }
+    let inner = result.get("result") ?? return ""
+    let value = inner.get("value") ?? return ""
+    value.as_str() ?? ""
+}
+
+priv fn act_js(port:u16,id:str,script:str,display:bool,selectors:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let reply = act_eval(port,id,script,selectors,0)?
+    if !reply.starts_with(":") { return error("action failed or stale reference, take a new snapshot") }
+    if display { std.sys.Stdio.write_out("${reply[1..reply.len()]}\n")? }
+    0
+}
+
+priv fn act_cdp(port:u16,id:str,method:str,params:str) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
+    let doc = std.json.Doc.parse(cdp(port,id,method,params)?) ?? return false
+    doc.root().get("result").is_some()
+}
+
+// Keep a reference to the actual DOM node for the duration of a command.
+// The caller releases the remote object even on CDP errors.
+priv fn act_selected_object(port:u16,id:str,script:str,selectors:Vec<str>) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
+    let raw=act_request(port,id,script,selectors,false,0)?
+    let doc=std.json.Value.parse(raw) ?? return ""
+    let reply=doc.get("result") ?? return ""
+    let obj=reply.get("result") ?? return ""
+    if field(obj,"subtype")!="node" { return "" }
+    field(obj,"objectId")
+}
+
+
+priv fn release_refs(port:u16,id:str,objects:Vec<str>) needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock } {
+    for obj in objects { act_cdp(port,id,"Runtime.releaseObject",obj) ?? false }
+}
+
+priv fn act_object(port:u16,id:str,js:str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
+    act_selected_object(port,id,js,[])?
+}

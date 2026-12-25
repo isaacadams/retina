@@ -15,10 +15,14 @@ with browser_directory() as temp:
         env.pop(key, None)
     def run(*args):
         subprocess.run(args, env=env, check=True, timeout=120)
+    run(sys.executable, "tests/lifecycle.py")
     run(sys.executable, "tests/navigation.py")
+    run(sys.executable, "tests/refs.py")
     try:
         run("./retina", *(["--args", "--no-sandbox"] if opts else []), "open", "about:blank")
+        run(sys.executable, "tests/protocol.py")
         run("bash", "tests/actions.frame.sh")
+        run(sys.executable, "tests/actions.wait.py")
         run("bash", "tests/record.sh")
         run(sys.executable, "tests/har.py")
         run(sys.executable, "tests/stream.py")
@@ -36,7 +40,7 @@ with browser_directory() as temp:
         env["RETINA_SESSION"] = subprocess.check_output(["./retina", "start"], env=env, text=True).strip()
         for script in ("smoke", "actions", "capture"):
             run("bash", "tests/" + script + ".sh")
-        for script in ("state", "batch", "mcp", "state_files"):
+        for script in ("state", "isolation", "batch", "mcp", "state_files"):
             run(sys.executable, "tests/" + script + ".py")
         run("./retina", "close")
     finally:

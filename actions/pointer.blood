@@ -1,0 +1,52 @@
+namespace retina
+
+@derive(Copy, std.Json)
+priv struct ActPoint { x: f64, y: f64 }
+
+priv fn pointer(port:u16,id:str,p:ActPoint,kind:str,button:str,n:u64,mods:u64,dx:i64,dy:i64) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
+    let mask:u64=match button {
+        "left"=>1,"middle"=>4,"right"=>2,"none"=>0,"back"=>8,"forward"=>16,_=>return false,
+    }
+    let buttons=if kind=="mouseReleased" { 0 } else { mask }
+    let params="{\"type\":\"$kind\",\"x\":${std.json.encode(p.x)},\"y\":${std.json.encode(p.y)},\"button\":\"$button\",\"buttons\":$buttons,\"clickCount\":$n,\"modifiers\":$mods,\"deltaX\":$dx,\"deltaY\":$dy}"
+    act_cdp(port,id,"Input.dispatchMouseEvent",params)?
+}
+
+priv fn act_mouse(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
+    if a.len()<2 { return error("missing mouse action") }
+    let x:i64=0
+    let y:i64=0
+    let point=ActPoint { x:0.0,y:0.0 }
+    let button="none"
+    let count:u64=0
+    let kind=""
+    if a[1]=="move" && a.len()==4 {
+        point.x=std.num.parse_f64(a[2]) ?? return error("invalid x")
+        point.y=std.num.parse_f64(a[3]) ?? return error("invalid y")
+        if !(point.x>=-1000000.0 && point.x<=1000000.0 && point.y>=-1000000.0 && point.y<=1000000.0) { return error("invalid coordinates") }
+        kind="mouseMoved"
+    } else {
+        let path="${home()}/$port-$id.mouse"
+        if std.sys.Fs.exists(path)? {
+            let data=std.sys.Fs.read_regular_bounded_nofollow(path,128)?
+            point=std.json.decode<ActPoint>(data.to_str() ?? "") ?? return error("invalid pointer")
+        }
+        if a[1]=="wheel" && (a.len()==3 || a.len()==4) {
+            kind="mouseWheel"
+            y=std.num.parse_i64(a[2]) ?? return error("invalid wheel y")
+            if a.len()==4 { x=std.num.parse_i64(a[3]) ?? return error("invalid wheel x") }
+        } else if (a[1]=="down" || a[1]=="up") && a.len()<=3 {
+            kind=if a[1]=="down" { "mousePressed" } else { "mouseReleased" }
+            button=if a.len()==3 { a[2].clone() } else { "left" }
+            if button=="none" { return error("invalid button") }
+            count=1
+        } else { return error("invalid mouse action") }
+    }
+    if !pointer(port,id,point,kind,button,count,0,x,y)? { return error("mouse failed") }
+    if kind=="mouseMoved" { remember_mouse(port,id,point)? }
+    0
+}
+
+priv fn remember_mouse(port:u16,id:str,point:ActPoint) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("${home()}/$port-$id.mouse",std.bytes.of_str(std.json.encode(point)))?
+}

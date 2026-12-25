@@ -33,6 +33,11 @@ with browser_directory() as root:
         run('eval',"console.log('hello from the page')")
         assert "hello from the page" in run('console')
         assert 'capture.html' in run('network','requests')
+        run("eval", "fetch('/capture.html?marker=private').then(r=>r.status)")
+        assert "marker=private" not in run("network", "requests")
+        run("eval", "console.log('marker'+String.fromCharCode(27)+'[2J')")
+        out = run("console")
+        assert "marker" in out and "\x1b" not in out
         run('profiler','start')
         run('get','url')
         out=Path(root)/'cpu.json'

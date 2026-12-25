@@ -11,8 +11,9 @@ JS
 r wait --fn "document.getElementById('embed').contentDocument?.querySelector('button')!=null"
 r frame '#embed'
 r wait --text City
-r snapshot -i | grep -F City
-r fill @e1 Perth
+ref=$(r snapshot -i | sed -n '/City/s/.*\[ref=\(e[0-9]*\)\].*/\1/p')
+test -n "$ref"
+r fill "@$ref" Perth
 test "$(r get value input)" = Perth
 r click button
 test "$(r get text output)" = true

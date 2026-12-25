@@ -1,0 +1,207 @@
+namespace retina
+
+priv fn state_file(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    if a.len() < 2 { return error("state save|load|show|list|clear|clean|rename") }
+    let management = a[1] == "list" || a[1] == "clear" || a[1] == "clean" || a[1] == "rename"
+    let named = a.len() == 4 && a[2] == "--name"
+    let shortcut = a.len() == 3 && a[1] == "show" && state_name(a[2]) && !std.sys.Fs.exists(a[2])?
+    let managed = named || shortcut
+    let dir = "${home()}/states"
+    if management || managed {
+        if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir,448) ?? () }
+        let info = std.sys.Fs.lstat(dir)?
+        if info.kind != .Dir || (info.mode & 63) != 0 { return error("use a private state directory") }
+        // Hold the same lock over selection, validation and mutation. In
+        // particular a parallel save cannot replace a file during cleanup.
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$dir/.lock"),.ReadWriteCreateNoFollow,384)?
+        defer { std.sys.Fs.close(move fd) ?? () }
+        let meta = std.sys.Fs.stat_fd(fd)?
+        if meta.kind != .File || meta.nlink != 1 || (meta.mode & 63) != 0 { return error("invalid state lock") }
+        std.sys.Fs.lock(fd,.Exclusive)?
+        if management { return state_manage(dir,a)? }
+        return state_transfer(port,id,a,dir,named,true)?
+    }
+    state_transfer(port,id,a,dir,false,false)?
+}
+
+priv fn state_transfer(port: u16,id: str,a: Vec<str>,dir: str,named: bool,managed: bool) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    if (a[1] != "save" && a[1] != "load" && a[1] != "show") || (!named && (a.len() != 3 || a[2].starts_with("-"))) {
+        return error("state save|load|show PATH or --name NAME")
+    }
+    if std.sys.Env.var("AGENT_BROWSER_ENCRYPTION_KEY").is_some() { return error("encrypted state is unsupported, refusing plaintext fallback") }
+    let path = a[2].clone()
+    if managed {
+        let name = if named { a[3].clone() } else { a[2].clone() }
+        if !state_name(name) { return error("invalid managed state name") }
+        path = "$dir/state-$name.json"
+        if std.sys.Fs.exists(path)? && !state_owned(path)? { return error("refusing unmanaged file") }
+    }
+    if a[1] == "save" {
+        let origin = state_frame(port,id,"securityOrigin")?
+        if !(origin.starts_with("http://") || origin.starts_with("https://")) { return error("open an HTTP(S) page first") }
+        let doc = std.json.Doc.parse(state_rpc(port,id,"Network.getCookies","{\"urls\":[${std.json.encode("$origin/")}]}")?) ?? return error("cannot read cookies")
+        let cookies = doc.root().get("cookies") ?? return error("missing cookies")
+        let saved: Vec<str> = []
+        let it = cookies.elems()
+        while it.next(cookies) is .Some(row) {
+            let single = std.json.Doc.parse("[${row.encode()}]") ?? return error("invalid cookie")
+            if !cookie_params(single.root(),origin).is_empty() { saved.push(row.encode()) }
+        }
+        if saved.len() > 256 { return error("too many cookies") }
+        let local = state_entries(port,id,storage_id(origin,true))?
+        let session = state_entries(port,id,storage_id(origin,false))?
+        if local.is_empty() || session.is_empty() { return error("cannot export web storage") }
+        let origins = "{\"origin\":${std.json.encode(origin)},\"localStorage\":$local,\"sessionStorage\":$session}"
+        let marker = if managed { "\"retinaManagedState\":\"v1\"," } else { "" }
+        let data = "{$marker\"cookies\":[${std.text.join(saved,",")}],\"origins\":[$origins]}"
+        if data.len() > 16_777_216 { return error("state exceeds 16 MiB") }
+        if std.sys.Fs.exists(path)? {
+            let meta = std.sys.Fs.lstat(path)?
+            if meta.kind != .File || (meta.mode & 63) != 0 || meta.nlink != 1 { return error("use a private state file") }
+        }
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(data)
+        std.sys.Fs.write(path,std.bytes.Bytes.into_vec(move bytes))?
+        std.sys.Stdio.write_out("✓ State saved to $path\n")?
+        return 0
+    }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path,16_777_216)?
+    let doc = std.json.Doc.parse_bytes(raw.view_of()) ?? return error("invalid state JSON")
+    if !state_unique(doc.root()) { return error("invalid state fields") }
+    let cookies = doc.root().get("cookies") ?? return error("missing cookies")
+    let origins = doc.root().get("origins") ?? return error("missing origins")
+    if !cookies.is_array() || !origins.is_array() { return error("expected arrays of cookies and origins") }
+    if a[1] == "show" {
+        std.sys.Stdio.write_out("${cookies.len()} cookies, ${origins.len()} origins\n")?
+        return 0
+    }
+    let origin = state_frame(port,id,"securityOrigin")?
+    if origins.len() != 1 || !(origin.starts_with("https://") || origin.starts_with("http://")) { return error("expected one HTTP(S) origin") }
+    let data = cookie_params(cookies,origin)
+    if data.is_empty() { return error("invalid or out-of-scope cookie list") }
+    let total = cookies.len()
+    if origins.at(0) is .Some(entry) {
+        if !state_unique(entry) || state_field(entry,"origin") != origin { return error("open the saved origin before loading state") }
+        for key in ["localStorage","sessionStorage"] {
+            let rows = entry.get(key) ?? continue
+            if !rows.is_array() { return error("invalid storage array") }
+            total += rows.len()
+            let seen = Set.new<str>()
+            let it = rows.elems()
+            while it.next(rows) is .Some(row) {
+                if !row.is_object() || row.len() != 2 { return error("expected storage name and value") }
+                let k = row.get("name") ?? return error("missing key")
+                let v = row.get("value") ?? return error("missing value")
+                if !k.is_str() || !v.is_str() || !seen.insert(k.as_str() ?? "") { return error("invalid storage item") }
+            }
+        }
+    }
+    if cookies.len() > 0 && (state_rpc(port,id,"Network.setCookies","{\"cookies\":$data}") ?? "").is_empty() {
+        return error("restore incomplete: 0/$total confirmed, cookie batch outcome unknown")
+    }
+    let completed = cookies.len()
+    if total > completed {
+        let entry = origins.at(0) ?? return error("missing origin")
+        let written = restore_storage(port,id,origin,entry) ?? 0
+        completed += written
+        if completed != total { return error("restore incomplete: $completed/$total confirmed") }
+    }
+    std.sys.Stdio.write_out("✓ State loaded from $path\n")?
+    0
+}
+
+// Named states live separately from live session pointers. Only files created
+// through --name are eligible for managed deletion or renaming.
+priv fn state_name(name: str) -> bool {
+    !name.starts_with("-") && valid(name.replace("_","-"))
+}
+
+priv fn state_owned(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let meta = std.sys.Fs.lstat(path)?
+    if meta.kind != .File || (meta.mode & 63) != 0 || meta.nlink != 1 || meta.len > 16777216 { return false }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path,16777216)?
+    let doc = std.json.Doc.parse_bytes(raw.view_of()) ?? return false
+    state_field(doc.root(),"retinaManagedState") == "v1"
+}
+
+priv fn state_manage(dir: str, a: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let list = a.len() == 2 && a[1] == "list"
+    let clean = a.len() == 4 && a[1] == "clean" && a[2] == "--older-than"
+    let clear = a.len() == 3 && a[1] == "clear"
+    let rename = a.len() == 4 && a[1] == "rename"
+    if !(list || clean || clear || rename) { return error("state list | clear NAME|--all | clean --older-than DAYS | rename OLD NEW") }
+    let target = ""
+    if rename || (clear && a[2] != "--all") {
+        if !state_name(a[2]) { return error("invalid managed state name") }
+        target = a[2].clone()
+    }
+    if rename && !state_name(a[3]) { return error("invalid destination state name") }
+    let cutoff: i64 = 0
+    if clean {
+        let days = std.num.parse_u64(a[3]) ?? 0
+        if days == 0 || days > 36500 { return error("expected 1 to 36500 days") }
+        cutoff = std.time.wall_ns() - days.to_i64()*86400000000000
+    }
+    let names: Vec<str> = []
+    let destination = if rename { "state-${a[3]}.json" } else { "" }
+    for file in std.sys.Fs.list(dir)? {
+        if rename && file.name == destination { return error("destination already exists") }
+        if !file.name.starts_with("state-") || !file.name.ends_with(".json") || file.name.len() <= 11 { continue }
+        let name = file.name[6..file.name.len()-5]
+        if !state_name(name) || (!target.is_empty() && target != name) { continue }
+        let path = "$dir/${file.name}"
+        if clean && std.sys.Fs.lstat(path)?.modified.ns >= cutoff { continue }
+        if state_owned(path)? { names.push(name.clone()) }
+    }
+    names.sort()
+    if names.is_empty() && !target.is_empty() { return error("managed state not found") }
+    for name in names {
+        let path = "$dir/state-$name.json"
+        if list { std.sys.Stdio.write_out("$name\n")? }
+        else if rename { std.sys.Fs.rename(path,"$dir/$destination")? }
+        else { std.sys.Fs.remove(path)? }
+    }
+    if !list { std.sys.Stdio.write_out("${names.len()} managed states updated\n")? }
+    0
+}
+
+// DOMStorage.setDOMStorageItem can acknowledge writes dropped at quota.
+// Use a fresh isolated world so the page cannot override setItem. Data travels
+// as CDP arguments, never interpolated into executable source.
+priv fn restore_storage(port: u16,id: str,origin: str,entry: std.json.DocNode) -> u64 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let frame = state_frame(port,id,"id")?
+    let world = state_rpc(port,id,"Page.createIsolatedWorld","{\"frameId\":${std.json.encode(frame)}}")?
+    let doc = std.json.Doc.parse(world) ?? return 0
+    let context = doc.root().get("executionContextId") ?? return 0
+    let function = r#"function(origin, local, session) {
+        let count = 0;
+        if (self.origin !== origin) return 0;
+        try {
+            for (const row of local) { localStorage.setItem(row.name, row.value); count++; }
+            for (const row of session) { sessionStorage.setItem(row.name, row.value); count++; }
+        } catch (_) {}
+        return count;
+    }"#
+    let arguments = "[{\"value\":${std.json.encode(origin)}}"
+    for key in ["localStorage","sessionStorage"] {
+        let array = if entry.get(key) is .Some(rows) { rows.encode() } else { "[]" }
+        arguments.push(",{\"value\":$array}")
+    }
+    arguments.push("]")
+    let body = "{\"executionContextId\":${context.encode()},\"returnByValue\":true,\"functionDeclaration\":${std.json.encode(function)},\"arguments\":$arguments}"
+    let reply = std.json.Doc.parse(state_rpc(port,id,"Runtime.callFunctionOn",body)?) ?? return 0
+    let result = reply.root().get("result") ?? return 0
+    let value = result.get("value") ?? return 0
+    value.as_u64() ?? 0
+}
+
+// Reject ambiguous object keys before checking scope or forwarding any values.
+priv fn state_unique(obj: std.json.DocNode) -> bool {
+    if !obj.is_object() { return false }
+    let keys = Set.new<str>()
+    let fields = obj.fields()
+    while fields.next(obj) is .Some(f) {
+        if !keys.insert(f.key_str()) { return false }
+    }
+    true
+}

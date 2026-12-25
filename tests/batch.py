@@ -16,3 +16,9 @@ commands = [["storage", "session", "set", "key", literal], ["storage", "session"
 p = subprocess.run([exe, "--json", "batch"], text=True, capture_output=True, input=json.dumps(commands), timeout=25, check=True)
 assert json.loads(p.stdout)[1]["result"]["value"] == literal
 print("Batch argv, stdin, quoting, bail and JSON checks passed")
+
+for script, result in [("40+2", 42), ("const name='東京';\nname+'!'", "東京!")]:
+    proc = subprocess.run([exe,"--json","eval","--stdin"], input=script, text=True,
+                          capture_output=True, check=True, timeout=15)
+    assert json.loads(proc.stdout)["data"]["result"] == result
+run("--json", "batch", "eval --stdin", fail=True)

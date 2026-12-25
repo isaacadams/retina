@@ -1,0 +1,29 @@
+namespace retina
+
+priv fn act_frame(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    if a.len()!=2 { return error("expected frame SELECTOR|main") }
+    if a[1]=="main" {
+        if act_cdp(port,id,"Retina.frame",r#"{"contextId":0}"#)? { return 0 }
+        return error("cannot reset frame")
+    }
+    let js="(()=>{$LOOKUP const e=one(list(${std.json.encode(a[1])}));if(!e.matches('iframe,frame'))throw Error();e.scrollIntoView({block:'nearest',behavior:'instant'});return e})()"
+    let obj=act_selected_object(port,id,js,[a[1].clone()])?
+    if obj.is_empty() { return error("expected a unique iframe") }
+    let params="{\"objectId\":${std.json.encode(obj)}}"
+    defer { act_cdp(port,id,"Runtime.releaseObject",params) ?? false }
+    let raw=cdp(port,id,"DOM.describeNode",params)?
+    let doc=std.json.Value.parse(raw) ?? return error("cannot inspect frame")
+    let reply=doc.get("result") ?? return error("cannot inspect frame")
+    let node=reply.get("node") ?? return error("frame element missing")
+    let frame=field(node,"frameId")
+    if frame.is_empty() { return error("missing frame ID") }
+    let target=cdp(port,id,"Page.createIsolatedWorld","{\"frameId\":${std.json.encode(frame)},\"worldName\":\"retina\"}")?
+    let world=std.json.Value.parse(target) ?? return error("cannot enter frame")
+    let result=world.get("result") ?? return error("cross-process frame unsupported")
+    let ctx=result.get("executionContextId") ?? return error("missing frame context")
+    let n=ctx.as_u64() ?? return error("invalid frame context")
+    if act_cdp(port,id,"Retina.frame","{\"contextId\":$n}")? {
+        return 0
+    }
+    error("cannot select frame")
+}

@@ -1,0 +1,25 @@
+namespace retina
+
+// A redirect reuses the request ID. Keep the ID until its final completion.
+// Track start and finish even when HAR recording is disabled.
+priv struct Idle {
+    pending: std.Set<str> = std.Set.new<str>()
+    last: u64 = 0
+}
+
+priv fn idle_event(mut idle: Idle,m: str,p: std.json.Value) needs { std.sys.Clock } {
+    if m=="Network.requestWillBeSent" {
+        let req=p.get("request") ?? return
+        let url=field(req,"url")
+        if !url.starts_with("http://") && !url.starts_with("https://") { return }
+        idle.pending.insert(field(p,"requestId"))
+        idle.last=std.sys.Clock.now()
+    } else if m=="Network.loadingFinished" || m=="Network.loadingFailed" {
+        if idle.pending.remove(field(p,"requestId")) { idle.last=std.sys.Clock.now() }
+    }
+}
+
+priv fn idle_response(idle: Idle) -> str needs { std.sys.Clock } {
+    let quiet=idle.pending.is_empty() && std.sys.Clock.now()-idle.last>=500000000
+    "{\"id\":1,\"result\":{\"idle\":$quiet}}"
+}

@@ -59,7 +59,7 @@ priv fn movie_append(mut r: Recorder, encoded: str, elapsed: u64) {
     r.frames.push(MovieFrame { ms: if n == 0 { 0 } else { elapsed }, payload: move payload })
 }
 
-priv fn recorder_frame(fd: std.os.Fd, mut r: Recorder, p: std.json.Value) needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn recorder_frame(fd: std.os.Fd, mut r: Recorder, p: std.json.Value) needs { std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     let session = p.get("sessionId") ?? return
     let sid = session.as_u64() ?? return
     wire(fd,"{\"id\":12,\"method\":\"Page.screencastFrameAck\",\"params\":{\"sessionId\":$sid}}")?
@@ -179,7 +179,7 @@ priv fn recorder_local(mut r: Recorder, params: std.json.Value) -> str needs { s
     movie_response("unknown recorder command")
 }
 
-priv fn record_rpc(port: u16,id: str,params: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn record_rpc(port: u16,id: str,params: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let raw = state_rpc(port,id,"Retina.record",params)?
     let doc = std.json.Doc.parse(raw) ?? return "recording daemon unavailable"
     let entry = doc.root().get("message") ?? return "invalid recorder response"
@@ -197,7 +197,7 @@ window.__retinaPointerCleanup=()=>{document.removeEventListener('pointermove',mo
 return 'ok'
 })()"#
 
-priv fn record_command(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+priv fn record_command(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     if a.len() < 2 { return error("record start|restart PATH.webm [url] [--fps N] [--cursor] or record stop") }
     let action = a[1]
     if action != "start" && action != "restart" && action != "stop" { return error("unknown record mode") }
@@ -254,9 +254,4 @@ priv fn record_command(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll
     let _ = record_rpc(port,id,r#"{"op":"cancel"}"#) ?? ""
     let _ = cap_eval(port,id,"window.__retinaPointerCleanup?.()") ?? ""
     error("no VP8 screencast frames received, check Chromium support and tab visibility")
-}
-
-test "reject invalid recording chunks" {
-    assert movie_payload("not a WebP").is_empty()
-    assert movie_payload("RIFFxxxxWEBPVP8 xxxxxxxxxxxxxxxxxxxxxxxx").is_empty()
 }
