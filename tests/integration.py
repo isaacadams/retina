@@ -1,13 +1,13 @@
 """Run the CLI tests in a disposable Chromium profile on Linux."""
 from pathlib import Path
-from browser_exit import closing_browser
-import os, subprocess, sys, tempfile, time
+from browser_exit import browser_directory, closing_browser
+import os, subprocess, sys, time
 
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
 chrome = os.getenv("RETINA_EXECUTABLE_PATH", "chromium")
 opts = ["--no-sandbox"] if os.getenv("TEST_NO_SANDBOX") else []
-with tempfile.TemporaryDirectory() as temp:
+with browser_directory() as temp:
     session = Path(temp) / "retina"
     profile = Path(temp) / "profile"
     env = dict(os.environ, RETINA_HOME=str(session))
