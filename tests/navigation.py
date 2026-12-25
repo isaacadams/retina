@@ -1,5 +1,6 @@
 """Exercise an isolated, Retina-managed browser. No user data or external sites."""
 from pathlib import Path
+from browser_exit import closing_browser
 import json,subprocess,os,tempfile,threading
 from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
 from functools import partial
@@ -43,5 +44,6 @@ with tempfile.TemporaryDirectory() as root:
         assert 'retina-test' in out.read_text()
         print('Navigation, tabs, network, console and profiling passed')
     finally:
-        run('close')
+        with closing_browser(root):
+            run('close')
         server.shutdown()

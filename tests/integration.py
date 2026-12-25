@@ -1,5 +1,6 @@
 """Run the CLI tests in a disposable Chromium profile on Linux."""
 from pathlib import Path
+from browser_exit import closing_browser
 import os, subprocess, sys, tempfile, time
 
 root = Path(__file__).resolve().parents[1]
@@ -22,7 +23,8 @@ with tempfile.TemporaryDirectory() as temp:
         run(sys.executable, "tests/har.py")
         run(sys.executable, "tests/stream.py")
     finally:
-        run("./retina", "close")
+        with closing_browser(session):
+            run("./retina", "close")
     browser = subprocess.Popen([chrome, "--headless", "--remote-debugging-port=0",
         "--user-data-dir=" + str(profile), *opts, "about:blank"], stderr=subprocess.DEVNULL)
     try:
