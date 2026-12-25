@@ -1,0 +1,678 @@
+{
+  "20": {
+    "upstream": {
+      "samples": [
+        {
+          "ms": 40.535,
+          "received": 1745,
+          "presented": 544,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 39.828,
+          "received": 1745,
+          "presented": 544,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 33.195,
+          "received": 1745,
+          "presented": 544,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 24.828,
+          "received": 1745,
+          "presented": 544,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 34.147,
+          "received": 1745,
+          "presented": 544,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 34.303,
+          "received": 1745,
+          "presented": 544,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 30.061,
+          "received": 1745,
+          "presented": 544,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 27.202,
+          "received": 1745,
+          "presented": 544,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 27.199,
+          "received": 1745,
+          "presented": 544,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 31.895,
+          "received": 1747,
+          "presented": 545,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 23.348,
+          "received": 1747,
+          "presented": 545,
+          "kind": "full",
+          "reused": null
+        }
+      ],
+      "ms": 31.895,
+      "received": 1745,
+      "presented": 544
+    },
+    "upstream-delta": {
+      "samples": [
+        {
+          "ms": 33.387,
+          "received": 680,
+          "presented": 31,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 37.45,
+          "received": 680,
+          "presented": 31,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 28.713,
+          "received": 680,
+          "presented": 31,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 31.668,
+          "received": 680,
+          "presented": 31,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 30.122,
+          "received": 680,
+          "presented": 31,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 33.643,
+          "received": 680,
+          "presented": 31,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 26.65,
+          "received": 680,
+          "presented": 31,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 20.205,
+          "received": 681,
+          "presented": 31,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 23.82,
+          "received": 682,
+          "presented": 31,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 30.781,
+          "received": 685,
+          "presented": 32,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 22.68,
+          "received": 686,
+          "presented": 32,
+          "kind": "delta",
+          "reused": null
+        }
+      ],
+      "ms": 30.122,
+      "received": 680,
+      "presented": 31
+    },
+    "full": {
+      "samples": [
+        {
+          "ms": 18.901,
+          "received": 739,
+          "presented": 544,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 18.028,
+          "received": 739,
+          "presented": 544,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 14.376,
+          "received": 739,
+          "presented": 544,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 17.004,
+          "received": 739,
+          "presented": 544,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 23.277,
+          "received": 739,
+          "presented": 544,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 21.867,
+          "received": 739,
+          "presented": 544,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 14.934,
+          "received": 739,
+          "presented": 544,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 17.694,
+          "received": 739,
+          "presented": 544,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 24.394,
+          "received": 739,
+          "presented": 544,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 21.932,
+          "received": 740,
+          "presented": 545,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 19.682,
+          "received": 740,
+          "presented": 545,
+          "kind": "full",
+          "reused": 0
+        }
+      ],
+      "ms": 18.901,
+      "received": 739,
+      "presented": 544
+    },
+    "observe": {
+      "samples": [
+        {
+          "ms": 117.674,
+          "received": 281,
+          "presented": 31,
+          "kind": "delta",
+          "reused": 60
+        },
+        {
+          "ms": 19.572,
+          "received": 281,
+          "presented": 31,
+          "kind": "delta",
+          "reused": 60
+        },
+        {
+          "ms": 16.883,
+          "received": 281,
+          "presented": 31,
+          "kind": "delta",
+          "reused": 60
+        },
+        {
+          "ms": 21.102,
+          "received": 281,
+          "presented": 31,
+          "kind": "delta",
+          "reused": 60
+        },
+        {
+          "ms": 13.56,
+          "received": 281,
+          "presented": 31,
+          "kind": "delta",
+          "reused": 60
+        },
+        {
+          "ms": 15.51,
+          "received": 281,
+          "presented": 31,
+          "kind": "delta",
+          "reused": 60
+        },
+        {
+          "ms": 24.988,
+          "received": 281,
+          "presented": 31,
+          "kind": "delta",
+          "reused": 60
+        },
+        {
+          "ms": 13.992,
+          "received": 281,
+          "presented": 31,
+          "kind": "delta",
+          "reused": 60
+        },
+        {
+          "ms": 25.597,
+          "received": 281,
+          "presented": 31,
+          "kind": "delta",
+          "reused": 60
+        },
+        {
+          "ms": 22.452,
+          "received": 283,
+          "presented": 32,
+          "kind": "delta",
+          "reused": 60
+        },
+        {
+          "ms": 26.464,
+          "received": 284,
+          "presented": 32,
+          "kind": "delta",
+          "reused": 60
+        }
+      ],
+      "ms": 21.102,
+      "received": 281,
+      "presented": 31
+    }
+  },
+  "200": {
+    "upstream": {
+      "samples": [
+        {
+          "ms": 66.954,
+          "received": 14983,
+          "presented": 5813,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 57.378,
+          "received": 14983,
+          "presented": 5813,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 65.259,
+          "received": 14983,
+          "presented": 5813,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 104.168,
+          "received": 14983,
+          "presented": 5813,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 67.37,
+          "received": 14983,
+          "presented": 5813,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 76.255,
+          "received": 14983,
+          "presented": 5813,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 68.298,
+          "received": 14983,
+          "presented": 5813,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 53.879,
+          "received": 14983,
+          "presented": 5813,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 89.388,
+          "received": 14983,
+          "presented": 5813,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 56.134,
+          "received": 14985,
+          "presented": 5814,
+          "kind": "full",
+          "reused": null
+        },
+        {
+          "ms": 70.147,
+          "received": 14985,
+          "presented": 5814,
+          "kind": "full",
+          "reused": null
+        }
+      ],
+      "ms": 67.37,
+      "received": 14983,
+      "presented": 5813
+    },
+    "upstream-delta": {
+      "samples": [
+        {
+          "ms": 59.696,
+          "received": 688,
+          "presented": 32,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 64.243,
+          "received": 688,
+          "presented": 32,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 61.937,
+          "received": 688,
+          "presented": 32,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 154.516,
+          "received": 688,
+          "presented": 32,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 63.435,
+          "received": 688,
+          "presented": 32,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 70.604,
+          "received": 688,
+          "presented": 32,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 50.59,
+          "received": 688,
+          "presented": 32,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 69.44,
+          "received": 688,
+          "presented": 32,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 63.757,
+          "received": 688,
+          "presented": 32,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 84.367,
+          "received": 691,
+          "presented": 33,
+          "kind": "delta",
+          "reused": null
+        },
+        {
+          "ms": 68.618,
+          "received": 692,
+          "presented": 33,
+          "kind": "delta",
+          "reused": null
+        }
+      ],
+      "ms": 64.243,
+      "received": 688,
+      "presented": 32
+    },
+    "full": {
+      "samples": [
+        {
+          "ms": 64.147,
+          "received": 6521,
+          "presented": 5784,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 78.471,
+          "received": 6521,
+          "presented": 5784,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 56.785,
+          "received": 6521,
+          "presented": 5784,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 61.277,
+          "received": 6521,
+          "presented": 5784,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 53.632,
+          "received": 6521,
+          "presented": 5784,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 57.217,
+          "received": 6521,
+          "presented": 5784,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 70.49,
+          "received": 6521,
+          "presented": 5784,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 61.15,
+          "received": 6521,
+          "presented": 5784,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 59.691,
+          "received": 6521,
+          "presented": 5784,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 60.798,
+          "received": 6522,
+          "presented": 5785,
+          "kind": "full",
+          "reused": 0
+        },
+        {
+          "ms": 62.888,
+          "received": 6522,
+          "presented": 5785,
+          "kind": "full",
+          "reused": 0
+        }
+      ],
+      "ms": 61.15,
+      "received": 6521,
+      "presented": 5784
+    },
+    "observe": {
+      "samples": [
+        {
+          "ms": 60.807,
+          "received": 289,
+          "presented": 32,
+          "kind": "delta",
+          "reused": 600
+        },
+        {
+          "ms": 51.84,
+          "received": 289,
+          "presented": 32,
+          "kind": "delta",
+          "reused": 600
+        },
+        {
+          "ms": 61.919,
+          "received": 289,
+          "presented": 32,
+          "kind": "delta",
+          "reused": 600
+        },
+        {
+          "ms": 58.33,
+          "received": 289,
+          "presented": 32,
+          "kind": "delta",
+          "reused": 600
+        },
+        {
+          "ms": 51.932,
+          "received": 289,
+          "presented": 32,
+          "kind": "delta",
+          "reused": 600
+        },
+        {
+          "ms": 47.68,
+          "received": 289,
+          "presented": 32,
+          "kind": "delta",
+          "reused": 600
+        },
+        {
+          "ms": 55.9,
+          "received": 289,
+          "presented": 32,
+          "kind": "delta",
+          "reused": 600
+        },
+        {
+          "ms": 50.426,
+          "received": 289,
+          "presented": 32,
+          "kind": "delta",
+          "reused": 600
+        },
+        {
+          "ms": 65.782,
+          "received": 289,
+          "presented": 32,
+          "kind": "delta",
+          "reused": 600
+        },
+        {
+          "ms": 93.352,
+          "received": 291,
+          "presented": 33,
+          "kind": "delta",
+          "reused": 600
+        },
+        {
+          "ms": 49.281,
+          "received": 292,
+          "presented": 33,
+          "kind": "delta",
+          "reused": 600
+        }
+      ],
+      "ms": 55.9,
+      "received": 289,
+      "presented": 32
+    }
+  }
+}

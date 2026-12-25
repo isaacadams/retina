@@ -1,3 +1,5 @@
+For Retina 0.4 and the incremental engine, see the [new three-step AI workflows and numbering regression tests](OBSERVATIONS.md).
+
 # Retina 0.3 versus Retina 0.2 and agent-browser 0.45.1
 
 **The biggest measured gain is in browser work on a narrow selector. The AI trials show a tradeoff.** All three tools ran the same 14 simulated workflows with a real local model. The new build retired unsafe references, which changed the numbers the model saw. It tied agent-browser on task outcomes, used 11 more tokens and took 2.6 seconds longer across all 14 attempts. One run per task cannot establish a small speed difference.
