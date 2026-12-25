@@ -7,7 +7,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - name: Set up Blood 0.0.22
@@ -24,3 +24,8 @@ jobs:
           blood check
           blood test
           blood build -o retina
+      - name: Exercise disposable browser sessions on local fixtures
+        env:
+          TEST_NO_SANDBOX: "1"
+          RETINA_EXECUTABLE_PATH: /usr/bin/google-chrome
+        run: python3 tests/integration.py

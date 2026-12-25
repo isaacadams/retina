@@ -11,8 +11,8 @@ kill -0 "$server"
 ./retina wait --text City
 test "$(./retina get title)" = 'Retina test'
 snapshot=$(./retina snapshot -i)
-echo "$snapshot" | grep -F '@e1 "textbox" "City"'
-echo "$snapshot" | grep -F '@e2 "button" "Save"'
+echo "$snapshot" | grep -F 'textbox "City" [ref=e1]'
+echo "$snapshot" | grep -F 'button "Save" [ref=e2]'
 ./retina fill @e1 'O"Brien & Co'
 ./retina click @e2
 ./retina get text | grep -F 'O"Brien & Co'

@@ -1,0 +1,212 @@
+namespace retina
+
+// Typed allowlist shared by tools/list and tools/call. Each record has a tool
+// suffix, a fixed CLI prefix, an agent hint, and zero or more argument specs.
+// Required fields have a trailing !. Flags are constants, never client input.
+priv const MCP_TOOLS: str = """
+open|open|Open an HTTP or HTTPS page|url:string!
+read|read|Read article or page text|url:string
+snapshot|snapshot|Inspect accessibility tree and element references|interactive:boolean:-i|compact:boolean:-c|includeUrls:boolean:-u|depth:integer:-d|selector:string:-s
+click|click|Click a selector or @ref|selector:string!
+dblclick|dblclick|Double click a selector or @ref|selector:string!
+hover|hover|Move pointer over an element|selector:string!
+focus|focus|Focus an element|selector:string!
+fill|fill|Replace field contents|selector:string!|text:string!
+type|type|Type into an element|selector:string!|text:string!
+press|press|Press a keyboard key|key:string!
+check|check|Check a box|selector:string!
+uncheck|uncheck|Uncheck a box|selector:string!
+select|select|Select one or more values|selector:string!|values:array!
+scroll|scroll|Scroll up, down, left or right|direction:string!|amount:integer
+wait_ms|wait|Wait up to 60 seconds|ms:integer!
+wait_for_text|wait --text|Wait for visible page text|text:string!
+wait_for_load|wait --load|Wait for a page load state|state:string!
+wait_for_selector|wait|Wait for an element|selector:string!|state:string:--state
+get_text|get text|Get text of an element or page|selector:string
+get_title|get title|Get page title
+get_url|get url|Get current URL
+back|back|Navigate back
+forward|forward|Navigate forward
+reload|reload|Reload page
+tab_new|tab new|Open a tab|url:string
+tab_list|tab list|List tabs
+tab_switch|tab|Switch to a tab by index|tab:integer!
+tab_close|tab close|Close current or selected tab|tab:integer
+dialog_accept|dialog accept|Accept an open dialog|text:string
+dialog_dismiss|dialog dismiss|Dismiss an open dialog
+close|close|Close the active browser session
+"""
+
+priv fn mcp_tools() -> str {
+    let out = "{\"tools\":["
+    let first = true
+    for line in MCP_TOOLS.lines() {
+        let spec = line.split("|")
+        if spec.len() < 3 { continue }
+        if !first { out.push(",") }
+        first = false
+        let props = ""
+        let required = ""
+        for i in 3..spec.len() {
+            let arg = spec[i].split(":")
+            let key = std.json.encode(arg[0])
+            let kind = arg[1].replace("!","")
+            if arg[1].ends_with("!") {
+                if !required.is_empty() { required.push(",") }
+                required.push(key)
+            }
+            if !props.is_empty() { props.push(",") }
+            let extra = if kind == "array" { ",\"items\":{\"type\":\"string\"},\"minItems\":1,\"maxItems\":128" }
+                else if kind == "integer" { ",\"minimum\":0,\"maximum\":60000" }
+                else { "" }
+            props.push("$key:{\"type\":\"$kind\"$extra}")
+        }
+        out.push("{\"name\":\"agent_browser_${spec[0]}\",\"description\":${std.json.encode(spec[2])},\"inputSchema\":{\"type\":\"object\",\"properties\":{$props},\"required\":[$required],\"additionalProperties\":false}}")
+    }
+    out.push("]}")
+    out
+}
+
+// The CLI currently parses global options anywhere. Refuse option-looking
+// values rather than letting a selector or text select a different executable.
+priv fn mcp_operand(s: str) -> bool {
+    !s.starts_with("-") && !s.contains("\x00") && s.len() <= 65536
+}
+
+priv fn mcp_argv(name: str, args: std.json.DocNode) -> Vec<str> {
+    if !args.is_object() { return [] }
+    for line in MCP_TOOLS.lines() {
+        let spec = line.split("|")
+        if spec.len() < 3 || name != "agent_browser_${spec[0]}" { continue }
+        let argv: Vec<str> = ["--json"]
+        for word in spec[1].split(" ") { argv.push(word.clone()) }
+        let matched: u64 = 0
+        for i in 3..spec.len() {
+            let arg = spec[i].split(":")
+            let key = arg[0]
+            let .Some(v) = args.get(key) else {
+                if arg[1].ends_with("!") { return [] }
+                continue
+            }
+            matched += 1
+            let kind = arg[1].replace("!","")
+            if kind == "boolean" {
+                let flag = v.as_bool() ?? return []
+                if flag { argv.push(arg[2].clone()) }
+                continue
+            }
+            if arg.len() == 3 { argv.push(arg[2].clone()) }
+            if kind == "integer" {
+                let n = v.as_u64() ?? return []
+                if n > 60000 { return [] }
+                argv.push("$n")
+            } else if kind == "array" {
+                if !v.is_array() || v.len() == 0 || v.len() > 128 { return [] }
+                let it = v.elems()
+                while it.next(v) is .Some(item) {
+                    let s = item.as_str() ?? return []
+                    if !mcp_operand(s) { return [] }
+                    argv.push(s.clone())
+                }
+            } else {
+                let s = v.as_str() ?? return []
+                if !mcp_operand(s) { return [] }
+                if key == "url" && !(s.starts_with("https://") || s.starts_with("http://")) { return [] }
+                argv.push(s.clone())
+            }
+        }
+        if matched != args.len() { return [] }
+        return argv
+    }
+    []
+}
+
+priv fn mcp_call(argv: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.Command { program: "/proc/self/exe", args: argv.clone(), cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 90000000000 }
+    let child = std.sys.run_bytes(command,8388608)?
+    let code = match child.status {
+        .Code { code } => code,
+        _ => 1,
+    }
+    let failed = code != 0 || child.truncated || child.timed_out
+    let text = std.text.from_utf8_lossy(child.stdout.view_of()).trim()
+    let detail = if child.timed_out { "command timed out" } else if child.truncated { "response too large" }
+        else { std.text.from_utf8_lossy(child.stderr.view_of()).trim() }
+    let payload = if text.is_empty() { detail.clone() } else { text.clone() }
+    let response = if (try std.json.Doc.parse(text)) is .Ok(doc) { "\"response\":${doc.root().encode()}" }
+        else { "\"stdout\":${std.json.encode(text)}" }
+    "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(payload)}}],\"isError\":$failed,\"structuredContent\":{\"exitCode\":$code,\"stderr\":${std.json.encode(detail)},$response}}"
+}
+
+priv fn mcp_error(id: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn mcp_rpc(raw: [u8], mut initialized: bool) -> str needs { std.sys.Process } {
+    let doc = std.json.Doc.parse_bytes(raw) ?? return mcp_error("null",-32700,"Parse error")
+    let root = doc.root()
+    let method = state_field(root,"method")
+    if state_field(root,"jsonrpc") != "2.0" || method.is_empty() { return mcp_error("null",-32600,"Invalid request") }
+    let identifier = root.get("id") ?? return ""
+    if !identifier.is_str() && !identifier.is_number() { return mcp_error("null",-32600,"Invalid request ID") }
+    let id = identifier.encode()
+    let empty = std.json.Doc.parse("{}") ?? return ""
+    let params = root.get("params") ?? empty.root()
+    if !params.is_object() { return mcp_error(id,-32602,"Expected object params") }
+    let result = "{}"
+    if method == "initialize" {
+        let requested = state_field(params,"protocolVersion")
+        let version = match requested {
+            "2024-11-05" | "2025-03-26" | "2025-06-18" => requested.clone(),
+            _ => "2025-11-25",
+        }
+        result = "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"retina\",\"version\":\"0.1.0\"}}"
+        initialized = true
+    } else if method != "ping" {
+        if !initialized { return mcp_error(id,-32600,"Initialize first") }
+        if method == "tools/list" { result = mcp_tools() }
+        else if method == "tools/call" {
+            let argv = mcp_argv(state_field(params,"name"), params.get("arguments") ?? empty.root())
+            if argv.is_empty() { return mcp_error(id,-32602,"Unknown tool or invalid arguments") }
+            result = mcp_call(argv) ?? return mcp_error(id,-32603,"Cannot run browser command")
+        } else { return mcp_error(id,-32601,"Method not found") }
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+}
+
+priv fn mcp() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() > 1 {
+        if args[1] != "call" || args.len() < 3 || args.len() > 4 { return error("mcp [call NAME [JSON|-]]") }
+        let raw = if args.len() == 3 { "{}" }
+            else if args[3] == "-" { std.text.from_utf8_lossy(std.sys.Stdio.read_all_bytes(1048576)?.view_of()) }
+            else { args[3].clone() }
+        let doc = std.json.Doc.parse(raw) ?? return 2
+        let argv = mcp_argv(args[2],doc.root())
+        if argv.is_empty() { return 2 }
+        let result = mcp_call(argv)?
+        std.sys.Stdio.write_out("$result\n")?
+        let parsed = std.json.Doc.parse(result) ?? return 1
+        let failed = parsed.root().get("isError") ?? return 1
+        if failed.as_bool() ?? true { return 1 }
+        return 0
+    }
+    let initialized = false
+    let line = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let oversized = false
+    while std.sys.Stdio.read_in_max(mut chunk,16384)? > 0 {
+        for c in chunk.view_of() {
+            if c == 10 {
+                let reply = if oversized { mcp_error("null",-32600,"Line exceeds 1 MiB") }
+                    else { mcp_rpc(line.view_of(),mut initialized) }
+                if !reply.is_empty() { std.sys.Stdio.write_out("$reply\n")? }
+                line.clear()
+                oversized = false
+            } else if line.len() < 1048576 { line.push_byte(c) }
+            else { oversized = true }
+        }
+        chunk.clear()
+    }
+    0
+}

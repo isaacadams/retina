@@ -8,7 +8,9 @@ A browser CLI for agents written in Blood. Turn a page into a compact list of co
 
 ## Try it on Linux
 
-Build with Blood 0.0.22 and Clang 19. The first build fetches the pinned Blood HTTP package. The executable needs a running Chromium browser. It uses no ChromeDriver, curl or Node runtime.
+Retina 0.2.0 is a **partial alternative to agent-browser**. [See the compatibility matrix](PARITY.md). The CLI, CDP transport, background session process and MCP server are Blood. Chromium runs DOM expressions sent over CDP. No Node, Python, ChromeDriver or curl is required to operate the CLI. The tests and measurement harness use Python.
+
+Build with Blood 0.0.22 and Clang 19. Install Chromium on your PATH or set `RETINA_EXECUTABLE_PATH` to your Chrome executable.
 
 ```sh
 blood pkg fetch
@@ -17,46 +19,36 @@ blood test
 blood build --release -o retina
 ```
 
-Run a dedicated Chromium with an empty profile in a separate terminal. Keep this unauthenticated debugging port on loopback in a trusted environment. Anyone who can connect can control this browser.
+Serve the checkout fixture in another terminal with `python3 -m http.server 8000 --bind 127.0.0.1 --directory tests`. Retina starts headless Chromium on the first command.
 
 ```sh
-chromium --headless --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --user-data-dir="$(mktemp -d)" about:blank
-```
-
-In your working shell, create a tab and use the built-in test fixture. The test requires Python 3 and file. It starts a local web server on port 18272.
-
-```sh
-RETINA_SESSION=$(./retina start) || exit 1
-export RETINA_SESSION
-./tests/smoke.sh
-./retina close
-unset RETINA_SESSION
-```
-
-## Command example
-
-Serve the sample page with `python3 -m http.server 8000 --bind 127.0.0.1 --directory tests` in another terminal. Use RETINA_PORT for a different Chromium debugging port.
-
-```sh
-export RETINA_SESSION=$(./retina start)
 ./retina open http://127.0.0.1:8000/
-./retina wait --text City
 ./retina snapshot -i
-# @e1 "textbox" "City"
-# @e2 "button" "Save"
-./retina fill @e1 "Austin"
+# - textbox "City" [ref=e1]
+# - button "Save" [ref=e2]
+./retina fill @e1 Austin
 ./retina click @e2
 ./retina get text
-./retina get title
-./retina get url
-./retina screenshot page.png
-./retina pdf page.pdf
-./retina reload
+./retina screenshot receipt.png
 ./retina close
 ```
 
-## Boundaries
+Use `--session NAME` for a separate profile, `--cdp PORT` to attach to a dedicated browser on loopback, or `--headed` on launch. For the original explicit-tab workflow, set `RETINA_PORT`, run `RETINA_SESSION=$(./retina start)` and export `RETINA_SESSION`. That environment variable pins a tab, so unset it for tab switching. Closing a managed session closes the browser. Closing an attached tab closes that tab.
 
-Start and close manage one tab in your existing browser. Open and reload initiate navigation. Wait for desired text before interacting. Snapshots cover common main-document controls. Blood sends small JavaScript expressions to Chromium for DOM inspection and synthetic interactions. Some sites require trusted input events. Each snapshot replaces the page's current references. Disconnected nodes fail lookup, but the page can change the list or the meaning of controls. Treat page content as untrusted, avoid secrets, and use disposable profiles. Captures replace the output path. WebSocket messages are limited to 32 MiB.
+## Agent workflows
 
-[Compatibility plan](PARITY.md) · [Source](main.blood)
+```sh
+./retina --json snapshot -i
+./retina batch --json "get title" "get url"
+./retina diff snapshot
+./retina network requests
+./retina mcp
+```
+
+MCP uses newline-delimited JSON-RPC over stdio. Its tool allowlist excludes arbitrary eval and file transfers. The client inherits the session environment. See `./retina --help` for other commands.
+
+## Privacy and limits
+
+Use a disposable browser with trusted local users. Debugging ports can control the browser. The private directory `RETINA_HOME` defaults to `~/.retina` and stores session metadata and persistent profiles. Closing the browser leaves profile contents on disk. Treat saved state files, traces, screenshots and logs as sensitive. Capture paths can be overwritten.
+
+The session process retains up to 1,000 entries per log and exits after 30 minutes idle. In-memory settings and logs disappear on detach. CDP messages are limited to 32 MiB. Each snapshot replaces the tab’s current refs. A page can modify the DOM or its reference array. Check the destination before acting on untrusted content. The demo above shows an earlier CLI version.

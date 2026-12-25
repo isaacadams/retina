@@ -1,0 +1,144 @@
+namespace retina
+
+// Composite onto white before comparing the weighted YIQ colour distance.
+priv fn visual_channel(pixels: [u8], offset: u64, k: u64) -> f64 {
+    let alpha = pixels[offset+3].to_u64().to_f64() / 255.0
+    255.0 + (pixels[offset+k].to_u64().to_f64() - 255.0) * alpha
+}
+
+priv fn visual_changed(before: [u8], after: [u8], x: u64, y: u64, limit: f64) -> bool {
+    if before[x..x+4].eq(after[y..y+4]) { return false }
+    let r = visual_channel(before,x,0) - visual_channel(after,y,0)
+    let g = visual_channel(before,x,1) - visual_channel(after,y,1)
+    let b = visual_channel(before,x,2) - visual_channel(after,y,2)
+    let luma = 0.299*r + 0.587*g + 0.114*b
+    let i = 0.596*r - 0.274*g - 0.322*b
+    let q = 0.211*r - 0.523*g + 0.312*b
+    0.5053*luma*luma + 0.299*i*i + 0.1957*q*q > limit
+}
+
+priv fn paint_diff(before: image.Image, after: image.Image, limit: f64, mut canvas: image.Image) -> u64 {
+    let aw = before.w.to_u64()
+    let ah = before.h.to_u64()
+    let bw = after.w.to_u64()
+    let bh = after.h.to_u64()
+    let count: u64 = 0
+    for y in 0..canvas.h.to_u64() {
+        for x in 0..canvas.w.to_u64() {
+            let p = (y*canvas.w.to_u64()+x)*4
+            let a = (y*aw+x)*4
+            let b = (y*bw+x)*4
+            let has_a = x < aw && y < ah
+            let has_b = x < bw && y < bh
+            if has_a != has_b || (has_a && has_b && visual_changed(before.pixels,after.pixels,a,b,limit)) {
+                count += 1
+                canvas.pixels[p+1] = 0
+                canvas.pixels[p+2] = 0
+            } else if has_a {
+                let shade = (220 + before.pixels[a+1].to_u64()*35/255).to_u8()
+                canvas.pixels[p] = shade
+                canvas.pixels[p+1] = shade
+                canvas.pixels[p+2] = shade
+            }
+        }
+    }
+    count
+}
+
+priv fn visual_png(port: u16,id: str,full: bool,selector: str) -> Vec<u8> needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let params = "{\"format\":\"png\",\"captureBeyondViewport\":true"
+    if !append_clip(port,id,full,selector,mut params)? { return [] }
+    params.push("}")
+    let raw = cdp(port,id,"Page.captureScreenshot",params)?
+    let doc = std.json.Doc.parse(raw) ?? return []
+    let res = doc.root().get("result") ?? return []
+    let data = res.get("data") ?? return []
+    let encoded = data.as_str() ?? return []
+    std.enc.base64_decode_vec(encoded,.Standard) ?? []
+}
+
+priv fn visual_diff(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    if a.len() < 2 || a[0] != "diff" || (a[1] != "url" && a[1] != "screenshot") { return 126 }
+    let urls = a[1] == "url"
+    if urls && a.len() < 4 { return error("diff url requires two URLs") }
+    let picture = !urls
+    let full = false
+    let output = ""
+    let baseline = ""
+    let threshold = 0.1
+    let mode = "load"
+    let options = AxOptions {}
+    let i: u64 = if urls { 4 } else { 2 }
+    while i < a.len() {
+        let k = a[i]
+        i += 1
+        if k == "--full" || k == "-f" { full = true; continue }
+        if urls && k == "--screenshot" { picture = true; continue }
+        if urls && (k == "--compact" || k == "-c") { options.compact = true; continue }
+        if i == a.len() { return error("expected value for $k") }
+        if k == "--output" || k == "-o" { output = a[i].clone() }
+        else if k == "--selector" || k == "-s" { options.selector = a[i].clone() }
+        else if !urls && (k == "--baseline" || k == "-b") { baseline = a[i].clone() }
+        else if k == "--threshold" || k == "-t" {
+            threshold = std.num.parse_f64(a[i]) ?? -1.0
+            if !(threshold >= 0.0 && threshold <= 1.0) { return error("invalid threshold") }
+        } else if urls && (k == "--depth" || k == "-d") { options.depth = std.num.parse_u64(a[i]) ?? return error("invalid depth") }
+        else if urls && k == "--wait-until" {
+            mode = a[i].clone()
+            if mode != "load" && mode != "domcontentloaded" && mode != "networkidle" { return error("invalid wait strategy") }
+        } else { return error("unknown diff option $k") }
+        i += 1
+    }
+    if full && !picture { return error("--full requires --screenshot") }
+    let first: Vec<u8> = []
+    if urls {
+        let prior = ""
+        for j in 2..4 {
+            if navigate(port,id,["read",a[j].clone(),"--wait-until",mode.clone()])? != 0 { return error("could not open page") }
+            let tree = AxOutput { lines: [], refs: [], elements: [], legend: [] }
+            if !collect_ax(port,id,options,mut tree)? { return error("snapshot failed") }
+            let text = std.text.join(tree.lines,"\n")
+            if j == 2 {
+                prior = text.clone()
+                if picture { first = visual_png(port,id,full,"")? }
+            } else {
+                std.sys.Stdio.write_out("${snapshot_diff(prior,text)}\n")?
+            }
+        }
+        if !picture { return 0 }
+        options.selector = ""
+    } else {
+        if baseline.is_empty() { return error("expected --baseline PNG") }
+        if !output.is_empty() && std.sys.Fs.resolve(output)? == std.sys.Fs.resolve(baseline)? { return error("output must differ from baseline") }
+        let raw = std.sys.Fs.read_regular_bounded_nofollow(baseline,134217728)?
+        first = std.bytes.Bytes.into_vec(move raw)
+    }
+    let before = image.png_decode(first.view_of(),image.Caps.default(),.Libpng) ?? return error("invalid PNG baseline")
+    let second = visual_png(port,id,full,options.selector)?
+    let after = image.png_decode(second.view_of(),image.Caps.default(),.Libpng) ?? return error("screenshot failed")
+    let w = std.num.max(before.w,after.w)
+    let h = std.num.max(before.h,after.h)
+    let pixels = w.to_u64()*h.to_u64()
+    if pixels == 0 || pixels > 32000000 { return error("image exceeds 32 MP comparison limit") }
+    let canvas = image.Image { w, h, pixels: Vec.filled(pixels*4,255) }
+    let count = paint_diff(before,after,35215.0*threshold*threshold,mut canvas)
+    if output.is_empty() {
+        let random = std.sys.Random.bytes(16) ?? return error("cannot generate filename")
+        output = "/tmp/retina-diff-${std.hash.xxh64(random.view_of(),0)}.png"
+    }
+    let png = image.png_encode(canvas) ?? return error("PNG encoding failed")
+    std.sys.Fs.write_atomic(output,png.view_of())?
+    let rate = count.to_f64()*100.0/pixels.to_f64()
+    let label = if count == 0 { "✓ Images match" } else { "Images differ" }
+    let percent = std.text.fmt_f64_fixed(rate,4)
+    std.sys.Stdio.write_out("$label ($percent% difference)\n  Diff image: $output\n  $count different / $pixels total pixels\n")?
+    0
+}
+
+test "visual differences include size changes and preserve transparent pixels" {
+    let a = image.Image { w: 2, h: 1, pixels: [0,0,0,0,0,0,0,255] }
+    let b = image.Image { w: 3, h: 1, pixels: [255,255,255,0,255,255,255,255,0,0,0,255] }
+    let out = image.Image { w: 3, h: 1, pixels: Vec.filled(12,255) }
+    assert paint_diff(a,b,0.0,mut out) == 2
+    assert out.pixels[1] > 0 && out.pixels[5] == 0 && out.pixels[9] == 0
+}

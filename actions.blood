@@ -1,0 +1,578 @@
+namespace retina
+
+// A selector resolves to a list, so count and strict actions share lookup.
+// Browser-side code receives operands as JSON. Only eval and wait --fn execute scripts.
+priv const LOOKUP: str = r#"
+const visible=e=>!!e?.isConnected && !!e.getClientRects().length && getComputedStyle(e).visibility!=="hidden";
+const enabled=e=>!e.matches(':disabled')&&!e.closest('[aria-disabled=true]');
+const checked=e=>e.checked===true||e.getAttribute('aria-checked')==='true';
+const list=s=>{
+ if(!s)return [];
+ if(/^@?e\d+$/.test(s)){
+   const e=window.__retina?.[Number(s.replace(/^@?e/,''))-1];
+   return e?.isConnected?[e]:[];
+ }
+ if(s.startsWith('xpath=')||s.startsWith('//')||s.startsWith('(/')){
+   const x=document.evaluate(s.replace(/^xpath=/,''),document,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);
+   return Array.from({length:x.snapshotLength},(_,i)=>x.snapshotItem(i)).filter(e=>e.nodeType===1)
+ }
+ if(s.startsWith('text='))return byText(s.slice(5),false);
+ return Array.from(document.querySelectorAll(s.replace(/^css=/,'')));
+};
+const norm=s=>String(s??'').trim().replace(/\s+/g,' ');
+const matches=(s,q,exact)=>s!=null&&(exact?norm(s)===norm(q):norm(s).toLowerCase().includes(norm(q).toLowerCase()));
+const byText=(q,exact)=>Array.from(document.querySelectorAll('body,body *')).filter(e=>visible(e)&&matches(e.innerText,q,exact)&&!Array.from(e.children).some(c=>visible(c)&&matches(c.innerText,q,exact)));
+const label=e=>Array.from(e.labels||[]).map(l=>l.innerText).join(' ');
+const name=e=>e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')?.split(/\s+/).map(id=>document.getElementById(id)?.innerText).join(' ')||label(e)||e.alt||e.innerText||e.placeholder||e.title||e.value;
+const role=e=>e.getAttribute('role')||({A:e.hasAttribute('href')?'link':'',BUTTON:'button',SELECT:e.multiple?'listbox':'combobox',TEXTAREA:'textbox',INPUT:({checkbox:'checkbox',radio:'radio',reset:'button',submit:'button',button:'button',search:'searchbox',number:'spinbutton',range:'slider'})[e.type]||'textbox',IMG:'img',LI:'listitem',UL:'list',OL:'list',NAV:'navigation',MAIN:'main',FORM:'form',TABLE:'table',TR:'row',TD:'cell',OPTION:'option'})[e.tagName]||(/^H[1-6]$/.test(e.tagName)?'heading':'');
+const find=([kind,q,filter,exact,selector])=>{
+ if(kind==='text')return byText(q,exact);
+ if(['first','last','nth'].includes(kind))return [list(kind==='nth'?selector:q).at(kind==='first'?0:kind==='last'?-1:Number(q))].filter(Boolean);
+ return Array.from(document.querySelectorAll('*')).filter(e=>{
+  if(kind==='role')return role(e).toLowerCase()===q.toLowerCase()&&(!filter||matches(name(e),filter,exact))&&visible(e);
+  if(kind==='testid')return e.getAttribute('data-testid')===q;
+  if(kind==='label')return matches(label(e)||e.getAttribute('aria-label'),q,exact);
+  return matches(e.getAttribute(kind),q,exact)
+ })
+};
+const one=els=>{if(els.length!==1)throw Error(els.length?'ambiguous selector':'no matching element');return els[0]};
+"#
+
+priv fn act_eval(port:u16,id:str,js:str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock } fails { std.sys.IoError } {
+    let params = r#"{"awaitPromise":true,"userGesture":true,"returnByValue":true,"expression":"#
+    params.push(std.json.encode(js))
+    params.push("}")
+    let raw = cdp(port,id,"Runtime.evaluate",params)?
+    let doc = std.json.Doc.parse(raw) ?? return ""
+    let result = doc.root().get("result") ?? return ""
+    if result.get("exceptionDetails").is_some() { return "" }
+    let inner = result.get("result") ?? return ""
+    let value = inner.get("value") ?? return ""
+    value.as_str() ?? ""
+}
+
+priv fn act_js(port:u16,id:str,script:str,display:bool) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let reply = act_eval(port,id,script)?
+    if !reply.starts_with(":") { return error("action failed or stale reference, take a new snapshot") }
+    if display { std.sys.Stdio.write_out("${reply[1..reply.len()]}\n")? }
+    0
+}
+
+priv fn act_cdp(port:u16,id:str,method:str,params:str) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock } fails { std.sys.IoError } {
+    let doc = std.json.Doc.parse(cdp(port,id,method,params)?) ?? return false
+    doc.root().get("result").is_some()
+}
+
+priv fn act_wait(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let timeout = std.num.parse_u64(std.sys.Env.var("AGENT_BROWSER_DEFAULT_TIMEOUT") ?? "10000") ?? 10000
+    let state = "visible"
+    let args: Vec<str> = []
+    let i:u64 = 1
+    while i<a.len() {
+        if a[i]=="--timeout" || a[i]=="--state" {
+            if i+1>=a.len() { return error("missing wait option") }
+            if a[i]=="--timeout" { timeout=std.num.parse_u64(a[i+1]) ?? return error("invalid timeout") }
+            else { state=a[i+1].clone() }
+            i+=2
+        } else { args.push(a[i].clone()); i+=1 }
+    }
+    if args.is_empty() || args.len()>2 || timeout>86400000 { return error("invalid wait") }
+    let cond = ""
+    let key = args[0]
+    if args.len()==1 {
+        let duration: Option<u64> = try std.num.parse_u64(key)
+        if duration is .Some(ms) {
+            if ms>86400000 { return error("invalid wait duration") }
+            std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+            return 0
+        }
+        let target = "list(${std.json.encode(key)})"
+        cond = match state {
+            "visible" => "$target.some(visible)",
+            "attached" => "$target.length>0",
+            "hidden" => "!$target.some(visible)",
+            "detached" => "$target.length===0",
+            _ => return error("unknown wait state"),
+        }
+    } else {
+        let q = std.json.encode(args[1])
+        if key=="--text" { cond="document.body?.innerText.includes($q)" }
+        else if key=="--fn" { cond="(${args[1]})" }
+        else if key=="--url" { cond = "new RegExp('^'+$q.split(/\\*+/).map(x=>RegExp.escape(x)).join('.*')+'$').test(location.href)" }
+        else if key=="--load" {
+            cond=match args[1] {
+                "load" => "document.readyState==='complete'",
+                "domcontentloaded" => "document.readyState!=='loading'",
+                "networkidle" => "document.readyState==='complete'&&performance.now()-Math.max(performance.getEntriesByType('navigation')[0]?.loadEventEnd||0,performance.getEntriesByType('resource').at(-1)?.responseEnd||0)>=500",
+                _ => return error("invalid load state"),
+            }
+        } else { return error("invalid wait option") }
+    }
+    let js="(async()=>{$LOOKUP return await ($cond)?'yes':'no'})()"
+    let end=std.sys.Clock.now()+timeout*1000000
+    loop {
+        if act_eval(port,id,js)?=="yes" { return 0 }
+        if std.sys.Clock.now()>=end { return error("wait timed out") }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+priv fn act_get(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    if a.len()<2 { return error("missing query") }
+    let k=a[1]
+    let js="(()=>{$LOOKUP "
+    if a[0]=="get" && a.len()==2 {
+        if k=="cdp-url" {
+            let doc=std.json.Doc.parse(exchange(port,"/json/version","")?) ?? return error("no browser")
+            let url=doc.root().get("webSocketDebuggerUrl") ?? return error("missing debugger URL")
+            std.sys.Stdio.write_out("${url.as_str() ?? ""}\n")?
+            return 0
+        }
+        let expr=match k {
+            "title"=>"document.title",
+            "url"=>"location.href",
+            "text"=>"document.body.innerText",
+            "html"=>"document.documentElement.outerHTML",
+            _=>return error("expected selector"),
+        }
+        js.push("return ':'+$expr})()")
+    } else {
+        if a.len()<3 || (k=="attr" && a.len()!=4) || (k!="attr" && a.len()!=3) { return error("invalid query") }
+        js.push("const els=list(${std.json.encode(a[2])});")
+        if a[0]=="is" {
+            let expr=match k {
+                "visible"=>"visible",
+                "enabled"=>"enabled",
+                "checked"=>"checked",
+                _=>return error("invalid state"),
+            }
+            js.push("return ':'+(els.length>0&&$expr(one(els)))})()")
+        } else if k=="count" { js.push("return ':'+els.length})()") }
+        else {
+            let expr=match k {
+                "text"=>"e.innerText??e.textContent",
+                "html"=>"e.innerHTML",
+                "value"=>"e.value",
+                "attr"=>"e.getAttribute(${std.json.encode(a[3])})",
+                "box"=>"JSON.stringify((({x,y,width,height})=>({x,y,width,height}))(e.getBoundingClientRect()))",
+                "styles"=>"JSON.stringify(Object.fromEntries(Array.from(getComputedStyle(e)).map(k=>[k,getComputedStyle(e).getPropertyValue(k)])))",
+                _=>return error("unknown get subcommand"),
+            }
+            js.push("const e=one(els);return ':'+($expr)})()")
+        }
+    }
+    act_js(port,id,js,true)?
+}
+
+priv fn actions(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let op=a[0]
+    if op=="get" || op=="is" { return act_get(port,id,a)? }
+    if op=="frame" { return act_frame(port,id,a)? }
+    if op=="download" || (op=="wait" && a.len()>1 && a[1]=="--download") { return act_download(port,id,a)? }
+    if op=="wait" { return act_wait(port,id,a)? }
+    if op=="eval" {
+        let js=""
+        if a.len()==2 && a[1]=="--stdin" {
+            let b=std.sys.Stdio.read_all_bytes(4194304)?
+            js=b.to_str() ?? return error("expected UTF-8")
+        } else if a.len()==3 && (a[1]=="-b" || a[1]=="--base64") {
+            let b=std.enc.base64_decode_vec(a[2],.Standard) ?? return error("expected base64")
+            js=std.text.from_utf8(b) ?? return error("expected UTF-8")
+        } else if a.len()==2 { js=a[1].clone() }
+        else { return error("expected script") }
+        return act_js(port,id,"(async()=>{const v=await (0,eval)(${std.json.encode(js)});return ':'+(typeof v==='object'&&v!==null?JSON.stringify(v):String(v))})()",true)?
+    }
+    act_interact(port,id,a)?
+}
+
+priv fn key_mod(modifier:str) -> u64 {
+    match std.text.ascii_lower_str(modifier) {
+        "alt"=>1, "control"=>2, "ctrl"=>2, "meta"=>4, "cmd"=>4, "command"=>4, "shift"=>8, _=>0,
+    }
+}
+
+priv fn send_key(port:u16,id:str,op:str,input:str,held:u64) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock } fails { std.sys.IoError } {
+    if input.is_empty() { return false }
+    let modifiers:u64=held
+    let key=input.clone()
+    if input.contains("+") && input!="+" {
+        let parts=input.split("+")
+        for i in 0..(parts.len()-1) {
+            let mask=key_mod(parts[i])
+            if mask==0 { return false }
+            modifiers=modifiers | mask
+        }
+        key=parts[parts.len()-1].clone()
+    }
+    if key=="Space" { key=" " }
+    let vk:u64=match key {
+        "Enter"=>13,"Tab"=>9,"Backspace"=>8,"Escape"=>27,"Delete"=>46,"Home"=>36,"End"=>35,"PageUp"=>33,"PageDown"=>34,
+        "ArrowLeft"=>37,"ArrowUp"=>38,"ArrowRight"=>39,"ArrowDown"=>40,"Control"=>17,"Shift"=>16,"Alt"=>18,"Meta"=>91,
+        _=>0,
+    }
+    let code=key.clone()
+    let text=""
+    if vk==0 {
+        let count:u64=0
+        for c in key.chars() { count+=1 }
+        if count!=1 { return false }
+        if key.len()==1 {
+            vk=key.byte(0).to_u64()
+            if vk>=97 && vk<=122 { vk-=32 }
+            if vk>=65 && vk<=90 {
+                let upper=""
+                std.text.push_char(mut upper,std.text.Char(vk.to_u32()))
+                code="Key$upper"
+                if modifiers & 8 != 0 { key=move upper }
+            } else if vk>=48 && vk<=57 { code="Digit$key" }
+            else if vk==32 { code="Space" }
+        }
+        if modifiers & 7 == 0 { text=key.clone() }
+    } else if key=="Enter" { text="\r" }
+    let common="\"key\":${std.json.encode(key)},\"code\":${std.json.encode(code)},\"windowsVirtualKeyCode\":$vk,\"modifiers\":$modifiers"
+    if op!="keyup" {
+        let kind=if text.is_empty() { "rawKeyDown" } else { "keyDown" }
+        if !act_cdp(port,id,"Input.dispatchKeyEvent","{$common,\"type\":\"$kind\",\"text\":${std.json.encode(text)}}")? { return false }
+    }
+    op=="keydown" || act_cdp(port,id,"Input.dispatchKeyEvent","{$common,\"type\":\"keyUp\"}")?
+}
+
+priv fn act_type(port:u16,id:str,content:str,delay:u64,held:u64) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    for c in content.chars() {
+        let key=""
+        if c==10 { key="Enter" } else { std.text.push_char(mut key,c) }
+        if !send_key(port,id,"press",key,held)? { return error("typing failed") }
+        if delay>0 { std.sys.Clock.sleep(std.time.millis(delay.to_i64())) }
+    }
+    0
+}
+
+@derive(std.Json)
+priv struct ActPoint { x: f64, y: f64 }
+
+priv fn pointer(port:u16,id:str,p:ActPoint,kind:str,button:str,n:u64,mods:u64,dx:i64,dy:i64) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock } fails { std.sys.IoError } {
+    let mask:u64=match button {
+        "left"=>1,"middle"=>4,"right"=>2,"none"=>0,"back"=>8,"forward"=>16,_=>return false,
+    }
+    let buttons=if kind=="mouseReleased" { 0 } else { mask }
+    let params="{\"type\":\"$kind\",\"x\":${std.json.encode(p.x)},\"y\":${std.json.encode(p.y)},\"button\":\"$button\",\"buttons\":$buttons,\"clickCount\":$n,\"modifiers\":$mods,\"deltaX\":$dx,\"deltaY\":$dy}"
+    act_cdp(port,id,"Input.dispatchMouseEvent",params)?
+}
+
+priv fn act_mouse(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    if a.len()<2 { return error("missing mouse action") }
+    let x:i64=0
+    let y:i64=0
+    let point=ActPoint { x:0.0,y:0.0 }
+    let button="none"
+    let count:u64=0
+    let kind=""
+    if a[1]=="move" && a.len()==4 {
+        point.x=std.num.parse_f64(a[2]) ?? return error("invalid x")
+        point.y=std.num.parse_f64(a[3]) ?? return error("invalid y")
+        if !(point.x>=-1000000.0 && point.x<=1000000.0 && point.y>=-1000000.0 && point.y<=1000000.0) { return error("invalid coordinates") }
+        kind="mouseMoved"
+        act_eval(port,id,"JSON.stringify(window.__retinaMouse=${std.json.encode(point)})")?
+    } else {
+        point=std.json.decode<ActPoint>(act_eval(port,id,"JSON.stringify(window.__retinaMouse||{x:0,y:0})")?) ?? return error("missing pointer")
+        if a[1]=="wheel" && (a.len()==3 || a.len()==4) {
+            kind="mouseWheel"
+            y=std.num.parse_i64(a[2]) ?? return error("invalid wheel y")
+            if a.len()==4 { x=std.num.parse_i64(a[3]) ?? return error("invalid wheel x") }
+        } else if (a[1]=="down" || a[1]=="up") && a.len()<=3 {
+            kind=if a[1]=="down" { "mousePressed" } else { "mouseReleased" }
+            button=if a.len()==3 { a[2].clone() } else { "left" }
+            count=1
+        } else { return error("invalid mouse action") }
+    }
+    if pointer(port,id,point,kind,button,count,0,x,y)? { 0 } else { error("mouse failed") }
+}
+
+priv fn act_interact(port:u16,id:str,args:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock,std.sys.Stdio,std.sys.Fs } fails { std.sys.IoError } {
+    let op=args[0].clone()
+    let commands:Vec<str> = ["mouse","keyboard","press","key","keyup","keydown","scroll","scrollintoview","scrollinto","highlight","find","click","dblclick","hover","tap","check","uncheck","drag","focus","select","type","fill","upload","clear"]
+    if !commands.contains(op) { return 126 }
+    if op=="mouse" { return act_mouse(port,id,args)? }
+    let a:Vec<str> = []
+    let option=true
+    let new_tab=false
+    let exact=false
+    let clear=false
+    let by="value"
+    let name=""
+    let selector=""
+    let button="left"
+    let mods:u64=0
+    let delay:u64=0
+    let i:u64=1
+    while i<args.len() {
+        let flag=args[i]
+        i+=1
+        if option && flag=="--" { option=false; continue }
+        if option && op=="click" && flag=="--new-tab" { new_tab=true;continue }
+        if option && op=="find" && flag=="--exact" { exact=true;continue }
+        if option && op=="type" && flag=="--clear" { clear=true;continue }
+        if option && (flag.starts_with("--") || flag=="-s") {
+            if i>=args.len() { return error("invalid option") }
+            let val=args[i]
+            i+=1
+            if op=="find" && flag=="--name" { name=val.clone() }
+            else if op=="select" && flag=="--by" && (val=="value" || val=="label") { by=val.clone() }
+            else if op=="scroll" && (flag=="-s" || flag=="--selector") { selector=val.clone() }
+            else if op=="type" && flag=="--delay" {
+                delay=std.num.parse_u64(val) ?? return error("invalid delay")
+                if delay>60000 { return error("delay too large") }
+            } else if (op=="click" || op=="dblclick") && flag=="--button" { button=val.clone() }
+            else if (op=="click" || op=="dblclick") && flag=="--modifiers" {
+                for mod in val.replace("+",",").split(",") {
+                    let m=key_mod(mod)
+                    if m==0 { return error("invalid modifier") }
+                    mods=mods | m
+                }
+            } else { return error("invalid option") }
+        } else { a.push(flag.clone()) }
+    }
+    // Modifiers are local to this tab. Never read a page-controlled value
+    // when deciding which keyboard shortcuts to dispatch.
+    let state="${home()}/$port-$id.mod"
+    let held:u64=0
+    if std.sys.Fs.exists(state)? {
+        let bytes=std.sys.Fs.read_regular_bounded_nofollow(state,2)?
+        let value=std.num.parse_u64(bytes.to_str() ?? "") ?? 0
+        if value<=15 { held=value }
+    }
+    if op=="press" || op=="key" || op=="keyup" || op=="keydown" {
+        if a.len()!=1 { return error("invalid key") }
+        let mask=key_mod(a[0])
+        let changed=if op=="keydown" { held | mask } else if op=="keyup" { held & (15-mask) } else { held }
+        let key=match mask {
+            1=>"Alt",2=>"Control",4=>"Meta",8=>"Shift",_=>a[0].clone(),
+        }
+        if !send_key(port,id,op,key,changed)? { return error("invalid key") }
+        if held!=changed {
+            if changed==0 { std.sys.Fs.remove(state)? }
+            else { std.sys.Fs.write_atomic(state,std.bytes.of_str("$changed"))? }
+        }
+        return 0
+    }
+    mods=mods | held
+    if op=="keyboard" {
+        if a.len()!=2 { return error("expected keyboard type|inserttext TEXT") }
+        if a[0]=="type" { return act_type(port,id,a[1],delay,held)? }
+        if a[0]=="inserttext" && act_cdp(port,id,"Input.insertText","{\"text\":${std.json.encode(a[1])}}")? { return 0 }
+        return error("keyboard failed")
+    }
+    let js="(()=>{$LOOKUP "
+    if op=="scroll" {
+        if a.len()>2 { return error("invalid scroll arguments") }
+        let dir=if a.is_empty() { "down" } else { a[0].clone() }
+        let amount:i64=300
+        if a.len()==2 { amount=std.num.parse_i64(a[1]) ?? return error("invalid distance") }
+        let x="0"
+        let y="0"
+        if dir=="up" { y="-($amount)" } else if dir=="down" { y="$amount" }
+        else if dir=="left" { x="-($amount)" } else if dir=="right" { x="$amount" }
+        else { return error("invalid direction") }
+        let target=if selector.is_empty() { "document.scrollingElement" } else { "one(list(${std.json.encode(selector)}))" }
+        js.push("let e=$target;do{const x=e.scrollLeft,y=e.scrollTop;e.scrollBy({top:$y,left:$x,behavior:'instant'});const scrolled=x!==e.scrollLeft||y!==e.scrollTop;if(scrolled||e===document.scrollingElement)return ':'+JSON.stringify({scrolled,x:e.scrollLeft,y:e.scrollTop});e=e.parentElement}while(e)})()")
+        return act_js(port,id,js,true)?
+    }
+    if a.is_empty() { return error("missing selector") }
+    if op=="find" {
+        let kinds:Vec<str> = ["role","text","label","placeholder","alt","title","testid","first","last","nth"]
+        if a.len()<2 || !kinds.contains(a[0]) { return error("invalid locator") }
+        let start:u64=2
+        let nth=""
+        if a[0]=="nth" {
+            if a.len()<3 { return error("missing nth selector") }
+            let index=std.num.parse_i64(a[1]) ?? return error("invalid index")
+            if index<0 { return error("invalid index") }
+            nth=a[2].clone()
+            start=3
+        }
+        js.push("const e=one(find([${std.json.encode(a[0])},${std.json.encode(a[1])},${std.json.encode(name)},$exact,${std.json.encode(nth)}]));")
+        op=if a.len()>start { a[start].clone() } else { "click" }
+        if a.len()>start { a=a.slice(start,a.len()) } else { a=["click"] }
+        let allowed:Vec<str> = ["click","dblclick","check","uncheck","focus","hover","fill","type","text","select"]
+        if !allowed.contains(op) { return error("unknown locator action") }
+    } else { js.push("const e=one(list(${std.json.encode(a[0])}));") }
+    if new_tab {
+        if mods!=0 || button!="left" || a.len()!=1 { return error("invalid new tab options") }
+        js.push("return e.hasAttribute('href')?e.href:''})()")
+        let url=act_eval(port,id,js)?
+        if !(url.starts_with("http://") || url.starts_with("https://")) { return error("expected HTTP link") }
+        if act_cdp(port,id,"Target.createTarget","{\"url\":${std.json.encode(url)}}")? { return 0 }
+        return error("cannot open tab")
+    }
+    if op=="select" {
+        if a.len()<2 { return error("missing option") }
+        js.push("const values=${std.json.encode(a.slice(1,a.len()))};const found=values.map(v=>Array.from(e.options).find(o=>o.$by===v&&!o.matches(':disabled')));if(!enabled(e)||found.some(o=>!o)||(!e.multiple&&found.length>1))throw Error();for(const o of e.options)o.selected=found.includes(o);for(const t of ['input','change'])e.dispatchEvent(new Event(t,{bubbles:true}));return ':'})()")
+        return act_js(port,id,js,false)?
+    }
+    if op=="upload" {
+        if a.len()<2 { return error("missing upload path") }
+        let files:Vec<str> = []
+        for j in 1..a.len() {
+            if !std.sys.Fs.exists(a[j])? { return error("file not found") }
+            files.push(std.sys.Fs.resolve(a[j])?)
+        }
+        js.push("if(!e.matches('input[type=file]')||!enabled(e))throw Error();return e})()")
+        let obj=act_object(port,id,js)?
+        if obj.is_empty() { return error("expected a file input") }
+        let quoted=std.json.encode(obj)
+        defer { act_cdp(port,id,"Runtime.releaseObject","{\"objectId\":$quoted}") ?? false }
+        if act_cdp(port,id,"DOM.setFileInputFiles","{\"objectId\":$quoted,\"files\":${std.json.encode(files)}}")? { return 0 }
+        return error("upload failed")
+    }
+    if op=="fill" || op=="type" || op=="clear" {
+        if (op=="clear" && a.len()!=1) || (op!="clear" && a.len()!=2) { return error("expected selector and text") }
+        let content=if op=="clear" { "" } else { a[1].clone() }
+        if op!="type" {
+            js.push("if(e.tagName==='INPUT'&&['date','time','month','week','datetime-local','color','range'].includes(e.type)){if(!visible(e)||!enabled(e)||e.readOnly)throw Error();const v=${std.json.encode(content)};const tmp=e.cloneNode();tmp.value=v;if(tmp.value!==v)throw Error();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,v);for(const t of ['input','change'])e.dispatchEvent(new Event(t,{bubbles:true}));return 'set'}")
+        }
+        js.push("if(!visible(e)||!enabled(e)||e.readOnly||!(e.matches('textarea,input:is([type=text],[type=password],[type=number],[type=email],[type=tel],[type=url],[type=search],:not([type]))')||e.isContentEditable))throw Error();e.focus();if(document.activeElement!==e)throw Error();")
+        if op!="type" || clear { js.push("if(e.isContentEditable){const r=document.createRange();r.selectNodeContents(e);const s=getSelection();s.removeAllRanges();s.addRange(r)}else e.select();") }
+        js.push("return ':'})()")
+        let result=act_eval(port,id,js)?
+        if result=="set" { return 0 }
+        if result!=":" { return error("expected an enabled editable field") }
+        if op=="type" { return act_type(port,id,content,delay,held)? }
+        if act_cdp(port,id,"Input.insertText","{\"text\":${std.json.encode(content)}}")? { return 0 }
+        return error("fill failed")
+    }
+    if (op=="drag" && a.len()!=2) || (op!="drag" && a.len()!=1) { return error("invalid operands") }
+    if op=="text" { js.push("return ':'+e.innerText})()"); return act_js(port,id,js,true)? }
+    if op=="focus" { js.push("e.focus();if(document.activeElement!==e)throw Error();return ':'})()"); return act_js(port,id,js,false)? }
+    if op=="highlight" { js.push("e.style.outline='3px solid #e12543';return ':'})()"); return act_js(port,id,js,false)? }
+    js.push("e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});")
+    if op=="scrollintoview" || op=="scrollinto" { js.push("return ':'})()"); return act_js(port,id,js,false)? }
+    let verify=""
+    if op=="check" || op=="uncheck" {
+        let desired=op=="check"
+        verify=js.clone()
+        verify.push("return checked(e)===$desired?'ok':'failed'})()")
+        js.push("if(!e.matches('input[type=checkbox],input[type=radio],[role=checkbox],[role=radio]'))throw Error();if(checked(e)===$desired)return 'done';")
+    }
+    if op!="hover" { js.push("if(!enabled(e))throw Error();") }
+    js.push("const center=t=>{if(!visible(t))throw Error();const r=t.getBoundingClientRect(),x=(Math.max(r.left,0)+Math.min(r.right,innerWidth))/2,y=(Math.max(r.top,0)+Math.min(r.bottom,innerHeight))/2;if(!t.contains(document.elementFromPoint(x,y)))throw Error();let px=x,py=y,w=window;while(w!==w.top){const f=w.frameElement;if(!f)throw Error();const b=f.getBoundingClientRect();px+=b.left+f.clientLeft;py+=b.top+f.clientTop;w=w.parent}return {x:px,y:py}};")
+    if op=="drag" { js.push("return JSON.stringify([center(e),center(one(list(${std.json.encode(a[1])})))])})()") }
+    else { js.push("return JSON.stringify([window.__retinaMouse=center(e)])})()") }
+    let raw=act_eval(port,id,js)?
+    if raw=="done" && !verify.is_empty() { return 0 }
+    let points=std.json.decode<Vec<ActPoint>>(raw) ?? return error("element unavailable, ambiguous, disabled or covered")
+    if (op=="drag" && points.len()!=2) || (op!="drag" && points.len()!=1) { return error("missing click point") }
+    let p=points[0]
+    if op=="tap" {
+        if act_cdp(port,id,"Input.dispatchTouchEvent","{\"type\":\"touchStart\",\"touchPoints\":${std.json.encode(points)}}")? &&
+            act_cdp(port,id,"Input.dispatchTouchEvent",r#"{"type":"touchEnd","touchPoints":[]}"#)? { return 0 }
+        return error("tap failed")
+    }
+    if !pointer(port,id,p,"mouseMoved","none",0,mods,0,0)? { return error("pointer move failed") }
+    if op=="hover" { return 0 }
+    let clicks:u64=if op=="dblclick" { 2 } else { 1 }
+    for j in 1..(clicks+1) {
+        if !pointer(port,id,p,"mousePressed",button,j,mods,0,0)? { return error("pointer down failed") }
+        if op=="drag" && points.len()==2 {
+            for k in 1..9 {
+                let t=k.to_f64()/8.0
+                let pos=ActPoint { x:p.x+(points[1].x-p.x)*t,y:p.y+(points[1].y-p.y)*t }
+                pointer(port,id,pos,"mouseMoved",button,0,mods,0,0)?
+            }
+            if !pointer(port,id,points[1],"mouseReleased",button,j,mods,0,0)? { return error("drop failed") }
+        } else if !pointer(port,id,p,"mouseReleased",button,j,mods,0,0)? { return error("pointer up failed") }
+    }
+    if !verify.is_empty() && act_eval(port,id,verify)?!="ok" { return error("check state did not change") }
+    0
+}
+
+// Keep a reference to the actual DOM node for the duration of a command.
+// The caller releases the remote object even on CDP errors.
+priv fn act_object(port:u16,id:str,script:str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock } fails { std.sys.IoError } {
+    let raw=cdp(port,id,"Runtime.evaluate","{\"returnByValue\":false,\"expression\":${std.json.encode(script)}}")?
+    let doc=std.json.Value.parse(raw) ?? return ""
+    let reply=doc.get("result") ?? return ""
+    let obj=reply.get("result") ?? return ""
+    if field(obj,"subtype")!="node" { return "" }
+    field(obj,"objectId")
+}
+
+priv fn act_frame(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    if a.len()!=2 { return error("expected frame SELECTOR|main") }
+    if a[1]=="main" {
+        if act_cdp(port,id,"Retina.frame",r#"{"contextId":0}"#)? { return 0 }
+        return error("cannot reset frame")
+    }
+    let js="(()=>{$LOOKUP const e=one(list(${std.json.encode(a[1])}));if(!e.matches('iframe,frame'))throw Error();e.scrollIntoView({block:'nearest',behavior:'instant'});return e})()"
+    let obj=act_object(port,id,js)?
+    if obj.is_empty() { return error("expected a unique iframe") }
+    let params="{\"objectId\":${std.json.encode(obj)}}"
+    defer { act_cdp(port,id,"Runtime.releaseObject",params) ?? false }
+    let raw=cdp(port,id,"DOM.describeNode",params)?
+    let doc=std.json.Value.parse(raw) ?? return error("cannot inspect frame")
+    let reply=doc.get("result") ?? return error("cannot inspect frame")
+    let node=reply.get("node") ?? return error("frame element missing")
+    let frame=field(node,"frameId")
+    if frame.is_empty() { return error("missing frame ID") }
+    let target=cdp(port,id,"Page.createIsolatedWorld","{\"frameId\":${std.json.encode(frame)},\"worldName\":\"retina\"}")?
+    let world=std.json.Value.parse(target) ?? return error("cannot enter frame")
+    let result=world.get("result") ?? return error("cross-process frame unsupported")
+    let ctx=result.get("executionContextId") ?? return error("missing frame context")
+    let n=ctx.as_u64() ?? return error("invalid frame context")
+    if act_cdp(port,id,"Retina.frame","{\"contextId\":$n}")? {
+        if act_eval(port,id,"window.__retinaFrameId=${std.json.encode(frame)}")?==frame { return 0 }
+        act_cdp(port,id,"Retina.frame",r#"{"contextId":0}"#)?
+    }
+    error("cannot select frame")
+}
+
+priv fn act_download(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock,std.sys.Stdio,std.sys.Fs } fails { std.sys.IoError } {
+    let click=a[0]=="download"
+    let args: Vec<str> = []
+    let timeout:u64=30000
+    let i:u64=if click { 1 } else { 2 }
+    let literal=false
+    while i<a.len() {
+        let arg=a[i]
+        i+=1
+        if !literal && arg=="--" { literal=true; continue }
+        if !literal && arg=="--timeout" && i<a.len() {
+            timeout=std.num.parse_u64(a[i]) ?? return error("invalid timeout")
+            i+=1
+        } else if !literal && arg.starts_with("--") { return error("invalid option") }
+        else { args.push(arg.clone()) }
+    }
+    if timeout>86400000 || (click && args.len()!=2) || (!click && args.len()>1) { return error("invalid download arguments") }
+    let rnd=std.sys.Random.bytes(16) ?? return error("cannot generate filename")
+    let root=std.sys.Fs.resolve(home())?
+    let token=std.hash.xxh64(rnd.view_of(),0)
+    let path=if args.is_empty() { "$root/download-$token" } else { args[args.len()-1].clone() }
+    if path.is_empty() || std.sys.Fs.exists(path)? { return error("expected a fresh output path") }
+    let dir="$root/.receiving-$token"
+    std.sys.Fs.create_dir_mode(dir,448)?
+    defer { std.sys.Fs.remove_tree(dir) ?? () }
+    let settings="{\"behavior\":\"allow\",\"downloadPath\":${std.json.encode(dir)}}"
+    if !act_cdp(port,id,"Page.setDownloadBehavior",settings)? { return error("cannot enable downloads") }
+    defer { act_cdp(port,id,"Page.setDownloadBehavior",r#"{"behavior":"default"}"#) ?? false }
+    if click && act_interact(port,id,["click","--",args[0].clone()])?!=0 { return 1 }
+    let end=std.sys.Clock.now()+timeout*1000000
+    while std.sys.Clock.now()<end {
+        for item in std.sys.Fs.list(dir)? {
+            if item.name.starts_with(".") || item.name.ends_with(".crdownload") || item.name.ends_with(".tmp") { continue }
+            let file=std.path.join(dir,item.name)
+            let data=std.sys.Fs.read_regular_bounded_nofollow(file,268435456)?
+            let fd=std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.CreateNew,384)?
+            std.sys.Fs.write_all(fd,data.view_of()) catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Fs.close(move fd) ?? ()
+                    std.sys.Fs.remove(path) ?? ()
+                    return error("cannot save download")
+                }
+            }
+            std.sys.Fs.close(move fd)?
+            std.sys.Stdio.write_out("$path\n")?
+            return 0
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    error("download timed out")
+}

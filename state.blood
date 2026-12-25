@@ -1,0 +1,347 @@
+namespace retina
+
+// Validate CDP transport, protocol errors and remote exceptions in one place.
+// The empty string signals failure. Successful CDP results are always objects.
+priv fn state_rpc(port: u16, id: str, method: str, params: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let raw = cdp(port,id,method,params)?
+    let doc = std.json.Doc.parse(raw) ?? return ""
+    let result = doc.root().get("result") ?? return ""
+    if result.get("exceptionDetails").is_some() { return "" }
+    if result.get("success") is .Some(flag) && flag.as_bool() == .Some(false) { return "" }
+    result.encode()
+}
+
+priv fn state_done(result: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if result.is_empty() { return error("browser rejected the operation") }
+    std.sys.Stdio.write_out("✓ Done\n")?
+    0
+}
+
+priv fn state_field(node: std.json.DocNode, key: str) -> str {
+    let value = node.get(key) ?? return ""
+    value.as_str() ?? ""
+}
+
+priv fn state_frame(port: u16, id: str, key: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let doc = std.json.Doc.parse(state_rpc(port,id,"Page.getFrameTree","{}")?) ?? return ""
+    let tree = doc.root().get("frameTree") ?? return ""
+    let frame = tree.get("frame") ?? return ""
+    state_field(frame,key)
+}
+
+priv fn cookie_command(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if a.len() == 1 || (a.len() == 2 && a[1] == "get") {
+        let doc = std.json.Doc.parse(state_rpc(port,id,"Network.getAllCookies","{}")?) ?? return error("cannot read cookies")
+        let rows = doc.root().get("cookies") ?? return error("missing cookies")
+        if a[0] == "__cookies_json" {
+            std.sys.Stdio.write_out("{\"cookies\":${rows.encode()}}\n")?
+            return 0
+        }
+        let it = rows.elems()
+        while it.next(rows) is .Some(row) {
+            std.sys.Stdio.write_out("${state_field(row,"name")}=${state_field(row,"value")}\n")?
+        }
+        return 0
+    }
+    if a.len() == 2 && a[1] == "clear" { return state_done(state_rpc(port,id,"Network.clearBrowserCookies","{}")?)? }
+    if a.len() < 4 || a[1] != "set" { return error("cookies [get | clear | set NAME VALUE ...]") }
+    let params = std.json.object()
+    params.push("name",std.json.Value.Str { value: a[2].clone() })
+    params.push("value",std.json.Value.Str { value: a[3].clone() })
+    let i: u64 = 4
+    let address = false
+    let seen = Set.new<str>()
+    while i < a.len() {
+        let key = match a[i] {
+            "--httpOnly" | "--http-only" => "httpOnly",
+            "--secure" => "secure",
+            "--same-site" | "--sameSite" => "sameSite",
+            "--url" => "url",
+            "--domain" => "domain",
+            "--path" => "path",
+            "--expires" => "expires",
+            _ => return error("unknown cookie option"),
+        }
+        if !seen.insert(key.clone()) { return error("duplicate cookie option") }
+        i += 1
+        if key == "secure" || key == "httpOnly" {
+            params.push(key,std.json.Value.Bool { value: true })
+            continue
+        }
+        if i >= a.len() { return error("cookie option needs a value") }
+        let value = a[i]
+        if key == "domain" || key == "url" { address = true }
+        if key == "sameSite" && value != "Strict" && value != "Lax" && value != "None" { return error("expected Strict, Lax or None") }
+        if key == "expires" {
+            let n = std.num.parse_u64(value) ?? return error("expected Unix seconds")
+            params.push(key,(std.json.Doc.parse("$n") ?? return error("invalid timestamp")).root().to_value())
+        } else { params.push(key,std.json.Value.Str { value: value.clone() }) }
+        i += 1
+    }
+    if !address { params.push("url",std.json.Value.Str { value: state_frame(port,id,"url")? }) }
+    state_done(state_rpc(port,id,"Network.setCookie",std.json.ObjectBuilder.finish(move params).encode())?)?
+}
+
+priv fn storage_id(origin: str, local: bool) -> str {
+    "{\"securityOrigin\":${std.json.encode(origin)},\"isLocalStorage\":$local}"
+}
+
+priv fn storage_command(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if a.len() < 2 || (a[1] != "local" && a[1] != "session") { return error("storage local|session [get [KEY]|KEY|set KEY VALUE|clear]") }
+    let origin = state_frame(port,id,"securityOrigin")?
+    if origin.is_empty() || origin == "://" { return error("storage requires a page origin") }
+    let sid = storage_id(origin,a[1] == "local")
+    let action = if a.len() > 2 { a[2].clone() } else { "get" }
+    if action == "set" {
+        if a.len() != 5 { return error("storage set requires KEY VALUE") }
+        let params = "{\"storageId\":$sid,\"key\":${std.json.encode(a[3])},\"value\":${std.json.encode(a[4])}}"
+        return state_done(state_rpc(port,id,"DOMStorage.setDOMStorageItem",params)?)?
+    }
+    if action == "clear" {
+        if a.len() != 3 { return error("storage clear takes no operands") }
+        return state_done(state_rpc(port,id,"DOMStorage.clear","{\"storageId\":$sid}")?)?
+    }
+    if a.len() > 4 || (action != "get" && a.len() != 3) { return error("storage get takes at most one key") }
+    let all = action == "get" && a.len() < 4
+    let key = if a.len() == 4 { a[3].clone() } else { action.clone() }
+    let doc = std.json.Doc.parse(state_rpc(port,id,"DOMStorage.getDOMStorageItems","{\"storageId\":$sid}")?) ?? return error("cannot read storage")
+    let entries = doc.root().get("entries") ?? return error("missing storage")
+    let json = a[0] == "__storage_json"
+    let obj = std.json.object()
+    let it = entries.elems()
+    while it.next(entries) is .Some(pair) {
+        let k = pair.at(0) ?? continue
+        let v = pair.at(1) ?? continue
+        let name = k.as_str() ?? continue
+        let value = v.as_str() ?? continue
+        if all || name == key {
+            if json {
+                if all { obj.push(name,v.to_value()); continue }
+                std.sys.Stdio.write_out("{\"key\":${k.encode()},\"value\":${v.encode()}}\n")?
+                return 0
+            }
+            std.sys.Stdio.write_out("$name: $value\n")?
+            if !all { return 0 }
+        }
+    }
+    if json {
+        if all {
+            let data = std.json.ObjectBuilder.finish(move obj).encode()
+            std.sys.Stdio.write_out("{\"data\":$data}\n")?
+        } else { std.sys.Stdio.write_out("{\"key\":${std.json.encode(key)},\"value\":null}\n")? }
+        return 0
+    }
+    if !all { std.sys.Stdio.write_out("$key: null\n")? }
+    0
+}
+
+priv fn state_commands(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    if a[0] == "state" { return state_file(port,id,a)? }
+    if a[0] == "set" { return state_setting(port,id,a)? }
+    if a[0] == "clipboard" { return state_clipboard(port,id,a)? }
+    if a[0] == "network" && a.len() > 1 && (a[1] == "route" || a[1] == "unroute") { return state_route(port,id,a)? }
+    if a[0] == "cookies" || a[0] == "__cookies_json" { return cookie_command(port,id,a)? }
+    if a[0] == "storage" || a[0] == "__storage_json" { return storage_command(port,id,a)? }
+    126
+}
+
+// Use DOMStorage so page scripts cannot intercept state export or change
+// a restore's destination by overriding window.localStorage.
+priv fn state_entries(port: u16, id: str, sid: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let doc = std.json.Doc.parse(state_rpc(port,id,"DOMStorage.getDOMStorageItems","{\"storageId\":$sid}")?) ?? return ""
+    let rows = doc.root().get("entries") ?? return ""
+    let result = "["
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let k = row.at(0) ?? return ""
+        let v = row.at(1) ?? return ""
+        if result.len() > 1 { result.push(",") }
+        result.push("{\"name\":${k.encode()},\"value\":${v.encode()}}")
+    }
+    result.push("]")
+    result
+}
+
+priv fn state_file(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    if a.len() != 3 || a[2].starts_with("-") || (a[1] != "save" && a[1] != "load" && a[1] != "show") { return error("state save|load|show PATH") }
+    if std.sys.Env.var("AGENT_BROWSER_ENCRYPTION_KEY").is_some() { return error("encrypted state is unsupported, refusing plaintext fallback") }
+    let path = a[2]
+    if a[1] == "save" {
+        let origin = state_frame(port,id,"securityOrigin")?
+        let doc = std.json.Doc.parse(state_rpc(port,id,"Network.getAllCookies","{}")?) ?? return error("cannot read cookies")
+        let cookies = doc.root().get("cookies") ?? return error("missing cookies")
+        let origins = ""
+        if origin.starts_with("http://") || origin.starts_with("https://") {
+            let local = state_entries(port,id,storage_id(origin,true))?
+            let session = state_entries(port,id,storage_id(origin,false))?
+            if local.is_empty() || session.is_empty() { return error("cannot export web storage") }
+            origins = "{\"origin\":${std.json.encode(origin)},\"localStorage\":$local,\"sessionStorage\":$session}"
+        }
+        let data = "{\"cookies\":${cookies.encode()},\"origins\":[$origins]}"
+        if data.len() > 16_777_216 { return error("state exceeds 16 MiB") }
+        if std.sys.Fs.exists(path)? {
+            let meta = std.sys.Fs.lstat(path)?
+            if meta.kind != .File || (meta.mode & 63) != 0 || meta.nlink != 1 { return error("use a private state file") }
+        }
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(data)
+        std.sys.Fs.write(path,std.bytes.Bytes.into_vec(move bytes))?
+        std.sys.Stdio.write_out("✓ State saved to $path\n")?
+        return 0
+    }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path,16_777_216)?
+    let doc = std.json.Doc.parse_bytes(raw.view_of()) ?? return error("invalid state JSON")
+    let cookies = doc.root().get("cookies") ?? return error("missing cookies")
+    let origins = doc.root().get("origins") ?? return error("missing origins")
+    if !cookies.is_array() || !origins.is_array() { return error("expected arrays of cookies and origins") }
+    if a[1] == "show" {
+        std.sys.Stdio.write_out("${cookies.len()} cookies, ${origins.len()} origins\n")?
+        return 0
+    }
+    let origin = state_frame(port,id,"securityOrigin")?
+    if origins.len() > 1 { return error("only single-origin state files supported") }
+    if origins.at(0) is .Some(entry) {
+        if origin.is_empty() || state_field(entry,"origin") != origin { return error("open the saved origin before loading state") }
+        for key in ["localStorage","sessionStorage"] {
+            let rows = entry.get(key) ?? continue
+            if !rows.is_array() { return error("invalid storage array") }
+            let it = rows.elems()
+            while it.next(rows) is .Some(row) {
+                let k = row.get("name") ?? return error("missing key")
+                let v = row.get("value") ?? return error("missing value")
+                if !k.is_str() || !v.is_str() { return error("invalid storage item") }
+            }
+        }
+    }
+    if cookies.len() > 0 && state_rpc(port,id,"Network.setCookies","{\"cookies\":${cookies.encode()}}")?.is_empty() { return error("cannot load cookies") }
+    if origins.at(0) is .Some(entry) {
+        for key in ["localStorage","sessionStorage"] {
+            let rows = entry.get(key) ?? continue
+            let sid = storage_id(origin,key == "localStorage")
+            let it = rows.elems()
+            while it.next(rows) is .Some(row) {
+                let k = row.get("name") ?? return error("missing key")
+                let v = row.get("value") ?? return error("missing value")
+                let params = "{\"storageId\":$sid,\"key\":${k.encode()},\"value\":${v.encode()}}"
+                if state_rpc(port,id,"DOMStorage.setDOMStorageItem",params)?.is_empty() { return error("storage restore incomplete") }
+            }
+        }
+    }
+    std.sys.Stdio.write_out("✓ State loaded from $path\n")?
+    0
+}
+
+priv fn state_device(port: u16, id: str, name: str) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let dims: Vec<u64> = match name {
+        "iPhone 12" | "iPhone 13" | "iPhone 14" => [390,844,3],
+        "iPhone 15" | "iPhone 16" => [393,852,3],
+        "iPhone 16 Pro" | "iPhone 17" => [402,874,3],
+        "iPad" => [768,1024,2],
+        "iPad Pro" => [1024,1366,2],
+        "Pixel 9" => [412,915,3],
+        "Galaxy S25" => [360,780,3],
+        _ => return error("unknown device"),
+    }
+    let ua = if name.starts_with("iPad") { "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1" }
+        else if name.starts_with("iPhone") { "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1" }
+        else { "Mozilla/5.0 (Linux; Android 15; $name) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36" }
+    let params = "{\"width\":${dims[0]},\"height\":${dims[1]},\"deviceScaleFactor\":${dims[2]},\"mobile\":true}"
+    if state_rpc(port,id,"Emulation.setDeviceMetricsOverride",params)?.is_empty() { return error("device dimensions rejected") }
+    if state_rpc(port,id,"Emulation.setUserAgentOverride","{\"userAgent\":${std.json.encode(ua)}}")?.is_empty() { return error("user agent rejected") }
+    state_done(state_rpc(port,id,"Emulation.setTouchEmulationEnabled","{\"enabled\":true,\"maxTouchPoints\":5}")?)?
+}
+
+priv fn state_setting(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if a.len() < 2 { return error("missing setting") }
+    let key = a[1]
+    let method = ""
+    let params = ""
+    if key == "viewport" && (a.len() == 4 || a.len() == 5) {
+        let w = std.num.parse_u64(a[2]) ?? 0
+        let h = std.num.parse_u64(a[3]) ?? 0
+        let scale = if a.len() == 5 { std.num.parse_f64(a[4]) ?? 0.0 } else { 1.0 }
+        if w == 0 || h == 0 || w > 32768 || h > 32768 || !(scale > 0.0 && scale <= 10.0) { return error("invalid viewport dimensions or scale") }
+        method = "Emulation.setDeviceMetricsOverride"
+        params = "{\"width\":$w,\"height\":$h,\"deviceScaleFactor\":$scale,\"mobile\":false}"
+    } else if key == "device" && a.len() == 3 { return state_device(port,id,a[2])? }
+    else if key == "geo" && a.len() == 4 {
+        let lat = std.num.parse_f64(a[2]) ?? 999.0
+        let lng = std.num.parse_f64(a[3]) ?? 999.0
+        if !(lat >= -90.0 && lat <= 90.0 && lng >= -180.0 && lng <= 180.0) { return error("invalid latitude or longitude") }
+        method = "Emulation.setGeolocationOverride"
+        params = "{\"latitude\":$lat,\"longitude\":$lng,\"accuracy\":1}"
+    } else if key == "media" && a.len() <= 4 {
+        let features = ""
+        let color = false
+        let motion = false
+        for i in 2..a.len() {
+            if !features.is_empty() { features.push(",") }
+            if !motion && a[i] == "reduced-motion" {
+                motion = true
+                features.push("{\"name\":\"prefers-reduced-motion\",\"value\":\"reduce\"}")
+            } else if !color && (a[i] == "dark" || a[i] == "light") {
+                color = true
+                features.push("{\"name\":\"prefers-color-scheme\",\"value\":${std.json.encode(a[i])}}")
+            } else { return error("set media [dark|light] [reduced-motion]") }
+        }
+        method = "Emulation.setEmulatedMedia"
+        params = "{\"features\":[$features]}"
+    } else if key == "offline" && a.len() <= 3 {
+        if a.len() == 3 && a[2] != "on" && a[2] != "off" { return error("set offline [on|off]") }
+        let offline = a.len() == 2 || a[2] == "on"
+        method = "Network.emulateNetworkConditions"
+        params = "{\"offline\":$offline,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}"
+    } else if key == "headers" && a.len() == 3 {
+        let doc = std.json.Doc.parse(a[2]) ?? return error("invalid JSON headers")
+        let root = doc.root()
+        if !root.is_object() { return error("expected headers object") }
+        let it = root.fields()
+        while it.next(root) is .Some(f) {
+            let v = f.value.as_str() ?? return error("header values must be strings")
+            let k = f.key_str()
+            if k.is_empty() || k.contains("\r") || k.contains("\n") || k.contains(":") || v.contains("\r") || v.contains("\n") { return error("invalid header") }
+        }
+        if state_rpc(port,id,"Network.enable","{}")?.is_empty() { return error("cannot enable Network") }
+        method = "Network.setExtraHTTPHeaders"
+        params = "{\"headers\":${root.encode()}}"
+    } else { return error("set viewport|device|geo|offline|headers|media") }
+    state_done(state_rpc(port,id,method,params)?)?
+}
+
+priv fn state_route(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if a[1] == "unroute" {
+        if a.len() > 3 { return error("network unroute [URL]") }
+        let url = if a.len() == 3 { a[2].clone() } else { "" }
+        if state_rpc(port,id,"Retina.unroute","{\"url\":${std.json.encode(url)}}")?.is_empty() { return error("cannot remove route") }
+        if url.is_empty() { return state_done(state_rpc(port,id,"Fetch.disable","{}")?)? }
+        return state_done("{}")?
+    }
+    let abort = a.len() == 4 && a[3] == "--abort"
+    let mock = a.len() == 5 && a[3] == "--body"
+    if !(abort || mock) || a[2].is_empty() { return error("network route URL --abort|--body TEXT") }
+    let body = if mock { a[4].clone() } else { "" }
+    let params = "{\"url\":${std.json.encode(a[2])},\"abort\":$abort,\"body\":${std.json.encode(body)}}"
+    if state_rpc(port,id,"Retina.route",params)?.is_empty() { return error("cannot install route") }
+    state_done(state_rpc(port,id,"Fetch.enable","{}")?)?
+}
+
+priv fn state_clipboard(port: u16, id: str, a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if state_rpc(port,id,"Page.bringToFront","{}")?.is_empty() { return error("cannot focus tab") }
+    if a.len() == 2 && (a[1] == "copy" || a[1] == "paste") {
+        let key = if a[1] == "copy" { "c" } else { "v" }
+        let code: u64 = if a[1] == "copy" { 67 } else { 86 }
+        let args = "\"key\":\"$key\",\"modifiers\":2,\"windowsVirtualKeyCode\":$code"
+        if state_rpc(port,id,"Input.dispatchKeyEvent","{\"type\":\"rawKeyDown\",$args}")?.is_empty() { return error("clipboard shortcut failed") }
+        return state_done(state_rpc(port,id,"Input.dispatchKeyEvent","{\"type\":\"keyUp\",$args}")?)?
+    }
+    let expr = if a.len() == 2 && a[1] == "read" { "navigator.clipboard.readText()" }
+        else if a.len() == 3 && a[1] == "write" { "navigator.clipboard.writeText(${std.json.encode(a[2])})" }
+        else { return error("clipboard read|write TEXT|copy|paste") }
+    let params = "{\"expression\":${std.json.encode(expr)},\"awaitPromise\":true,\"returnByValue\":true,\"userGesture\":true}"
+    let doc = std.json.Doc.parse(state_rpc(port,id,"Runtime.evaluate",params)?) ?? return error("clipboard access failed, check page focus and permissions")
+    if a[1] == "write" { return state_done("{}")? }
+    let result = doc.root().get("result") ?? return error("clipboard unavailable")
+    let text = state_field(result,"value")
+    std.sys.Stdio.write_out("$text\n")?
+    0
+}

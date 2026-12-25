@@ -1,2 +1,4 @@
 .blood/
 /retina
+
+__pycache__/

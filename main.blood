@@ -1,18 +1,18 @@
 namespace retina
 
 priv const HELP: str = """
-retina start | open URL | snapshot [-i] | click @eN | fill @eN TEXT | get title | get text | close
-Connect to local Chromium on RETINA_PORT (9222). Export RETINA_SESSION from retina start.
-Also supports get url, wait --text TEXT, screenshot FILE, pdf FILE and reload.
+retina [--session NAME | --cdp PORT] [--json] COMMAND ...
+Browser: open URL, read [URL], reload, back, forward, pushstate URL, tab, window new, close
+Agents: snapshot [-i] [-c] [-d N] [-s SELECTOR], diff snapshot|screenshot|url, batch, mcp
+Actions: click, dblclick, tap, hover, fill, type, press, keyboard, check, uncheck, select,
+         upload, download, focus, drag, scroll, scrollintoview, mouse, frame, dialog
+Inspect: get, is, find, wait, eval, highlight, screenshot [PATH], pdf PATH
+State:   cookies, storage, state save|load|show, set, clipboard, network route|unroute|requests
+Debug:   console, errors, profiler start|stop, trace start|stop, vitals
+Session: session [list], connect PORT, start (returns a tab ID for RETINA_SESSION)
+Launch:  --headed --executable-path PATH --args FLAG,FLAG --profile DIR --user-agent TEXT
+Linux. Use a private RETINA_HOME. Sessions keep cookies and data on disk.
 """
-
-priv const SNAP: str = r#"const elements = Array.from(document.querySelectorAll('a[href],button,input:not([type=hidden]),textarea,select,[role=button],[contenteditable=true]')).filter(e=>e.checkVisibility({visibilityProperty:true,opacityProperty:true}) && e.getClientRects().length);
-window.__retina = elements;
-return elements.map((e,i)=>{
-const role=e.getAttribute('role') || ({A:'link',BUTTON:'button',TEXTAREA:'textbox',SELECT:'combobox',INPUT:({checkbox:'checkbox',radio:'radio',submit:'button',button:'button'})[e.type]||'textbox'})[e.tagName] || 'textbox';
-const name=e.getAttribute('aria-label')||e.labels?.[0]?.innerText||e.innerText||e.placeholder||e.title||'';
-return '@e'+(i+1)+' '+JSON.stringify(role)+' '+JSON.stringify(name.trim().slice(0,180))+(e.disabled?' disabled':'');
-}).join('\n');"#
 
 priv fn valid(id: str) -> bool {
     if id.is_empty() || id.len() > 128 { return false }
@@ -39,165 +39,284 @@ priv fn error(msg: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn receive(fd: std.os.Fd, mut rx: std.bytes.Bytes, end: u64) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+priv fn receive(fd: std.os.Fd, mut rx: std.bytes.Bytes, end: u64) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     while std.sys.Clock.now() < end {
         let n = std.sys.Net.readable(fd)?
         if n > 0 { return std.sys.Net.recv_upto(fd, mut rx, std.num.min(n,65536))? > 0 }
-        std.sys.Clock.sleep(std.time.millis(2))
+        if !ready(fd,end)? || std.sys.Net.readable(fd)? == 0 { return false }
     }
     false
 }
 
 // Chromium's loopback discovery endpoint returns Content-Length delimited JSON.
-priv fn exchange(port: u16, path: str, payload: str) -> str needs { std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn exchange(port: u16, path: str, payload: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
     defer { std.sys.Net.close_quiet(move fd) }
     let end = std.sys.Clock.now() + 15000000000
-    let rnd = std.sys.Random.bytes(20) ?? return ""
-    let key = std.enc.base64_str(rnd.view_of()[0..16], .Standard)
-    let header = "PUT $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n"
-    if !payload.is_empty() {
-        header = "GET $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\n\r\n"
-    }
-    std.sys.Net.send(fd,header)?
+
+
+    std.sys.Net.send(fd,"PUT $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n")?
     let rx = std.bytes.Bytes.new()
-    while rx.len() < 65536 && receive(fd,mut rx,end)? {
+    while rx.len() < 8388608 && receive(fd,mut rx,end)? {
         let text = std.text.from_utf8_lossy(rx.view_of())
-        let parts = text.split("\r\n\r\n")
-        if parts.len() < 2 { continue }
-        if payload.is_empty() {
-            if !parts[0].starts_with("HTTP/1.1 200 ") { return "" }
-            for line in parts[0].split("\r\n") {
-                if line.starts_with("Content-Length:") {
-                    let n = std.num.parse_u64(line[15..line.len()].trim()) ?? return ""
-                    if parts[1].len() == n { return parts[1].clone() }
-                }
-            }
-            continue
-        }
-        let expected = http.websocket_accept_key(key)
-        if !parts[0].starts_with("HTTP/1.1 101 ") || !parts[0].contains("Sec-WebSocket-Accept: $expected") { return "" }
-        rx.consume(parts[0].len()+4)
-        let mask: [u8;4] = [rnd[16],rnd[17],rnd[18],rnd[19]]
-        let tx = http.ws_encode_frame(true,1,payload,.Some(mask))
-        std.sys.Net.send(fd,tx.view_of())?
-        let msg = std.bytes.Bytes.new()
-        while std.sys.Clock.now() < end {
-            match http.ws_decode_frame(rx.view_of(),33554432) {
-                .Incomplete => { if !receive(fd,mut rx,end)? { return "" } },
-                .Frame { frame, consumed } => {
-                    rx.consume(consumed)
-                    if frame.opcode != 1 && frame.opcode != 0 { return "" }
-                    msg.push_bytes(frame.payload.view_of())
-                    if msg.len() > 33554432 { return "" }
-                    if frame.fin {
-                        let doc = std.json.Doc.parse_bytes(msg.view_of()) ?? return ""
-                        let id = doc.root().get("id") ?? doc.root()
-                        if (id.as_u64() ?? 0) == 1 { return std.text.from_utf8_lossy(msg.view_of()) }
-                        msg.clear()
-                    }
-                },
-                _ => return "",
+        let split = text.find("\r\n\r\n") ?? continue
+        if !text.starts_with("HTTP/1.1 200 ") { return "" }
+        for line in text[0..split].clone().split("\r\n") {
+            if line.starts_with("Content-Length:") {
+                let n = std.num.parse_u64(line[15..line.len()].trim()) ?? return ""
+                if text.len() == split + 4 + n { return text[split+4..text.len()].clone() }
             }
         }
-        return ""
     }
     ""
 }
 
-priv fn cdp(port: u16, id: str, method: str, params: str) -> str needs { std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn cdp(port: u16, id: str, method: str, params: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     let req = r#"{"id":1,"method":"#
     req.push(std.json.encode(method))
     req.push(r#","params":"#)
     req.push(params)
     req.push("}")
-    exchange(port,"/devtools/page/$id",req)?
+    call_socket(sock(port,id),req)?
 }
 
-priv fn cli() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
-    let a = std.os.args()
-    if a.is_empty() || a[0] == "--help" { std.sys.Stdio.write_out(HELP)?; return 0 }
-    let number = std.num.parse_u64(std.sys.Env.var("RETINA_PORT") ?? "9222") ?? 0
-    if number == 0 || number > 65535 { return error("invalid port") }
-    let port = number.to_u16()
-    let id = std.sys.Env.var("RETINA_SESSION") ?? ""
-    let op = a[0]
-    if op == "start" && a.len() == 1 {
-        let reply = exchange(port,"/json/new","")?
-        let doc = std.json.Doc.parse(reply) ?? return error("cannot create tab")
-        let target = doc.root().get("id") ?? return error("missing tab ID")
-        let target_id = target.as_str() ?? ""
-        if !valid(target_id) { return error("bad tab ID") }
-        std.sys.Stdio.write_out("$target_id\n")?
-        return 0
+@derive(std.Json)
+priv struct Session {
+    port: u16
+    id: str
+    managed: bool = false
+}
+
+priv fn save(path: str, session: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path,std.bytes.of_str(std.json.encode(session)))?
+}
+
+priv fn tabs(port: u16) -> Vec<std.json.Value> needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let list = std.json.Value.parse(exchange(port,"/json/list","")?) ?? return []
+    let out: Vec<std.json.Value> = []
+    for i in 0..list.len() {
+        let item = list.at(i) ?? continue
+        if field(item,"type") == "page" && valid(field(item,"id")) { out.push(move item) }
     }
-    if !valid(id) { return error("set RETINA_SESSION") }
-    if op == "close" && a.len() == 1 {
-        if exchange(port,"/json/close/$id","")?.is_empty() { return error("cannot close tab") }
-        return 0
-    }
-    let method = "Runtime.evaluate"
-    let params = "{}"
-    let js = ""
-    if op == "open" && a.len() == 2 {
-        if !(a[1].starts_with("http://") || a[1].starts_with("https://")) { return error("expected http or https URL") }
-        method = "Page.navigate"
-        params = r#"{"url":"#
-        params.push(std.json.encode(a[1]))
-        params.push("}")
-    } else if op == "reload" && a.len() == 1 { method = "Page.reload" }
-    else if op == "screenshot" && a.len() == 2 { method = "Page.captureScreenshot" }
-    else if op == "pdf" && a.len() == 2 { method = "Page.printToPDF" }
-    else if op == "snapshot" && (a.len() == 1 || (a.len() == 2 && a[1] == "-i")) {
-        js = "(()=>{$SNAP})()"
-    } else if op == "get" && a.len() == 2 {
-        js = match a[1] {
-            "title" => "document.title",
-            "text" => "document.body.innerText",
-            "url" => "location.href",
-            _ => return error(HELP),
-        }
-    } else if op == "wait" && a.len() == 3 && a[1] == "--text" {
-        js = "new Promise((resolve,reject)=>{const end=Date.now()+10000;const query="
-        js.push(std.json.encode(a[2]))
-        js.push(";function poll(){if(document.body?.innerText.includes(query))resolve('');else if(Date.now()>end)reject(Error());else setTimeout(poll,50)}poll()})")
-    } else if (op == "click" && a.len() == 2) || (op == "fill" && a.len() == 3) {
-        let n = refnum(a[1])
-        if n == 0 { return error("expected @eN") }
-        js = "(()=>{const e=window.__retina?.[$n-1];if(!e?.isConnected||e.matches(':disabled'))throw Error();e.scrollIntoView({block:'center'});"
-        if op == "click" { js.push("e.click()") }
-        else {
-            js.push("if(!(e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement)||e.readOnly)throw Error(); e.focus();Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value').set.call(e,")
-            js.push(std.json.encode(a[2]))
-            js.push(");for(const k of ['input','change'])e.dispatchEvent(new Event(k,{bubbles:true}))")
-        }
-        js.push(";return ''})()")
-    } else { return error(HELP) }
-    if !js.is_empty() {
-        params = r#"{"awaitPromise":true,"returnByValue":true,"expression":"#
-        params.push(std.json.encode(js))
-        params.push("}")
-    }
-    let raw = cdp(port,id,method,params)?
-    let doc = std.json.Doc.parse(raw) ?? return error("no CDP response, check port and tab ID")
-    let res = doc.root().get("result") ?? return error("CDP request failed")
-    if res.get("errorText").is_some() { return error("navigation failed") }
-    if res.get("exceptionDetails").is_some() && op == "wait" { return error("text did not appear") }
-    if res.get("exceptionDetails").is_some() { return error("action failed or stale reference, take a new snapshot") }
-    if op == "pdf" || op == "screenshot" {
-        let data = res.get("data") ?? return error("missing capture")
-        let encoded = data.as_str() ?? return error("invalid capture")
-        let bytes = std.enc.base64_decode_vec(encoded,.Standard) ?? return error("invalid base64")
-        std.sys.Fs.write_atomic(a[1],bytes.view_of())?
-    } else if !js.is_empty() {
-        let inner = res.get("result") ?? return error("no evaluation result")
-        let value = inner.get("value") ?? return error("no value")
-        let s = value.as_str() ?? ""
-        std.sys.Stdio.write_out("$s\n")?
+    out
+}
+
+priv fn new_tab(port: u16) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let reply = std.json.Value.parse(exchange(port,"/json/new","")?) ?? return ""
+    field(reply,"id")
+}
+
+priv fn browser(dir: str, executable: str, flags: Vec<str>) -> u16 needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir,448)? }
+    let info = std.sys.Fs.lstat(dir)?
+    if info.kind != .Dir || (info.mode & 63) != 0 { return 0 }
+    let active = "$dir/DevToolsActivePort"
+    if std.sys.Fs.exists(active)? { std.sys.Fs.remove(active)? }
+    let args: Vec<str> = ["--remote-debugging-port=0","--remote-debugging-address=127.0.0.1","--user-data-dir=$dir","--no-first-run","--no-default-browser-check","--disable-background-networking"]
+    for flag in flags { args.push(flag.clone()) }
+    args.push("about:blank")
+    if !launch(executable,args)? { return 0 }
+    for i in 0..200 {
+        std.sys.Clock.sleep(std.time.millis(40))
+        let text = std.sys.Fs.read_text(active) ?? continue
+        let lines = text.lines()
+        if lines.is_empty() { continue }
+        let n = std.num.parse_u64(lines[0]) ?? continue
+        if n > 0 && n <= 65535 { return n.to_u16() }
     }
     0
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
-    cli() catch { std.sys.IoError { .. } => error("I/O failed. Check Chromium, port and file permissions.") }
+priv fn dispatch(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let op = a[0]
+    if op == "open" || op == "goto" || op == "navigate" || op == "reload" || op == "pushstate" || op == "back" || op == "forward" { return navigate(port,id,a)? }
+    if op == "read" {
+        if a.len() > 1 && navigate(port,id,a)? != 0 { return 1 }
+        let text = eval_text(port,id,"(document.querySelector('article,main')||document.body).innerText")?
+        std.sys.Stdio.write_out("$text\n")?
+        return 0
+    }
+    let state = state_commands(port,id,a)?
+    if state != 126 { return state }
+    let debug = debug_command(port,id,a)?
+    if debug != 126 { return debug }
+    let capture = capture_commands(port,id,a)?
+    if capture != 126 { return capture }
+    let action = actions(port,id,a)?
+    if action != 126 { return action }
+    error(HELP)
+}
+
+priv fn cli() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if !args.is_empty() && args[0] == "--version" { std.sys.Stdio.write_out("retina 0.2.0\n")?; return 0 }
+    if !args.is_empty() && args[0] == "mcp" { return mcp()? }
+    let wrap = wrapped(args)?
+    if wrap != 126 { return wrap }
+    if args.is_empty() || args[0] == "--help" || args[0] == "help" { std.sys.Stdio.write_out(HELP)?; return 0 }
+    let root = home()
+    if !std.sys.Fs.exists(root)? { std.sys.Fs.create_dir_mode(root,448) ?? () }
+    let info = std.sys.Fs.lstat(root)?
+    if info.kind != .Dir || (info.mode & 63) != 0 { return error("RETINA_HOME must be a private directory") }
+    if args[0] == "__serve" && args.len() == 3 && valid(args[2]) {
+        let p = std.num.parse_u64(args[1]) ?? 0
+        if p == 0 || p > 65535 { return 1 }
+        return serve(p.to_u16(),args[2])?
+    }
+    let name = std.sys.Env.var("RETINA_SESSION_NAME") ?? "default"
+    let number = std.sys.Env.var("RETINA_PORT") ?? ""
+    let id = std.sys.Env.var("RETINA_SESSION") ?? ""
+    let executable = std.sys.Env.var("RETINA_EXECUTABLE_PATH") ?? "chromium"
+    let flags: Vec<str> = []
+    let profile = ""
+    let init = ""
+    let headed = false
+    let json = false
+    let a: Vec<str> = []
+    let literal = false
+    let i: u64 = 0
+    while i < args.len() {
+        let x = args[i]
+        i += 1
+        if literal { a.push(x.clone()); continue }
+        if x == "--" { literal = true; if !a.is_empty() { a.push("--") } }
+        else if x == "--json" { json = true }
+        else if x == "--headed" { headed = true }
+        else if x == "--profile" || x == "--user-agent" || x == "--init-script" || x == "--proxy" {
+            if i == args.len() { return error("missing option value") }
+            if x == "--profile" { profile = std.sys.Fs.resolve(args[i])? }
+            else if x == "--init-script" { init = std.sys.Fs.read_text(args[i]) ?? return error("cannot read init script") }
+            else if x == "--user-agent" { flags.push("--user-agent=${args[i]}") }
+            else { flags.push("--proxy-server=${args[i]}") }
+            i += 1
+        }
+        else if x == "--session" || x == "--cdp" || x == "--executable-path" || x == "--args" {
+            if i == args.len() { return error("missing option value") }
+            if x == "--session" { name = args[i].clone() }
+            else if x == "--cdp" { number = args[i].clone() }
+            else if x == "--executable-path" { executable = args[i].clone() }
+            else { for flag in args[i].split(",") { flags.push(flag.clone()) } }
+            i += 1
+        } else { a.push(x.clone()) }
+    }
+    if a.is_empty() { return error(HELP) }
+    if !valid(name) || (!id.is_empty() && !valid(id)) { return error("invalid session") }
+    if a[0] == "quit" || a[0] == "exit" { a[0] = "close" }
+    let op = a[0].clone()
+    if json && op == "snapshot" { a.push("--json") }
+    if op == "connect" && a.len() == 2 { number = a[1].clone() }
+    if op == "session" {
+        if a.len() == 2 && a[1] == "list" {
+            for item in std.sys.Fs.list(root)? {
+                if item.name.ends_with(".json") { std.sys.Stdio.write_out("${item.name[0..item.name.len()-5]}\n")? }
+            }
+        } else { std.sys.Stdio.write_out("$name\n")? }
+        return 0
+    }
+    let path = "$root/$name.json"
+    let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$root/$name.lock"), .ReadWriteCreateNoFollow, 384)?
+    defer { std.sys.Fs.close(move lock) ?? () }
+    std.sys.Fs.lock(lock,.Exclusive)?
+    let old = std.json.decode<Session>(std.sys.Fs.read_text(path) ?? "") ?? Session { port: 0, id: "" }
+    let p = std.num.parse_u64(number) ?? 0
+    if !number.is_empty() && (p == 0 || p > 65535) { return error("invalid CDP port") }
+    let port = p.to_u16()
+    if op == "start" {
+        if port == 0 { port = 9222 }
+        let target = new_tab(port)?
+        if !valid(target) { return error("cannot create tab") }
+        std.sys.Stdio.write_out("$target\n")?
+        return 0
+    }
+    if !id.is_empty() && port == 0 { port = 9222 }
+    let managed = false
+    if id.is_empty() && (port == 0 || port == old.port) && op != "connect" {
+        port = old.port
+        id = old.id.clone()
+        managed = old.managed
+    }
+    if port == 0 {
+        if op == "close" { return 0 }
+        if !headed { flags.push("--headless") }
+        if profile.is_empty() { profile = "$root/profile-$name" }
+        port = browser(profile,executable,flags)?
+        if port == 0 { return error("cannot start Chromium, check executable and sandbox or use --cdp PORT") }
+        managed = true
+    }
+    if id.is_empty() {
+        let pages = tabs(port)?
+        if pages.is_empty() { id = new_tab(port)? } else { id = field(pages[0],"id") }
+        save(path, Session { port, id: id.clone(), managed })?
+    }
+    if !valid(id) { return error("invalid tab") }
+    if (op == "download" || (op == "wait" && a.len() > 1 && a[1] == "--download")) && !managed { return error("download requires managed session") }
+    if op == "tab" || op == "window" {
+        let pages = tabs(port)?
+        let what = if a.len() == 1 { "list" } else { a[1].clone() }
+        if what == "list" {
+            for j in 0..pages.len() {
+                let page = pages[j]
+                let mark = if field(page,"id") == id { "→" } else { " " }
+                std.sys.Stdio.write_out("$mark [$j] ${field(page,"title")} - ${field(page,"url")}\n")?
+            }
+            return 0
+        }
+        if what == "new" {
+            if op == "window" {
+                if !ensure(port,id)? { return error("tab unavailable") }
+                let result = std.json.Value.parse(state_rpc(port,id,"Target.createTarget",r#"{"url":"about:blank","newWindow":true}"#)?) ?? return error("cannot open window")
+                id = field(result,"targetId")
+            } else { id = new_tab(port)? }
+            if !valid(id) { return error("cannot open tab") }
+        } else if what == "keep" {
+            if a.len() < 3 || !ensure(port,id)? { return error("expected tab keep frozen or live") }
+            let mode = if a[2] == "frozen" { "frozen" } else if a[2] == "live" { "active" } else { return error("unsupported mode") }
+            return state_done(state_rpc(port,id,"Page.setWebLifecycleState","{\"state\":\"$mode\"}")?)?
+        } else {
+            let closing = what == "close"
+            let target = id.clone()
+            if !closing || a.len() > 2 {
+                let n = std.num.parse_u64(if closing { a[2].clone() } else { what.clone() }) ?? return error("expected tab index")
+                if n >= pages.len() { return error("tab index out of range") }
+                target = field(pages[n],"id")
+            }
+            if closing {
+                if pages.len() == 1 { return error("use close for the final tab") }
+                if exchange(port,"/json/close/$target","")?.is_empty() { return error("cannot close tab") }
+                if target != id { return 0 }
+                for page in pages { if field(page,"id") != target { id = field(page,"id"); break } }
+            } else { id = target.clone() }
+        }
+        if !valid(id) || exchange(port,"/json/activate/$id","")?.is_empty() { return error("cannot activate tab") }
+        save(path,Session { port, id: id.clone(), managed })?
+        if what == "new" && a.len() > 2 {
+            if !ensure(port,id)? { return error("cannot attach") }
+            return navigate(port,id,["open",a[2].clone()])?
+        }
+        std.sys.Stdio.write_out("$id\n")?
+        return 0
+    }
+    if op == "connect" { return 0 }
+    if op == "close" && a.len() == 1 {
+        if managed {
+            if !ensure(port,id)? { return error("cannot contact browser") }
+            let _ = cdp(port,id,"Browser.close","{}") ?? ""
+        } else if exchange(port,"/json/close/$id","")?.is_empty() { return error("cannot close tab") }
+        if old.id == id { std.sys.Fs.remove(path) ?? () }
+        return 0
+    }
+    if !ensure(port,id)? { return error("cannot start CDP session, check browser and RETINA_HOME") }
+    if !init.is_empty() {
+        let res = state_rpc(port,id,"Page.addScriptToEvaluateOnNewDocument","{\"source\":${std.json.encode(init)}}")?
+        let doc = std.json.Value.parse(res) ?? return error("cannot register init script")
+        std.sys.Stdio.eprintln("init script ${field(doc,"identifier")}")
+    }
+    if op == "removeinitscript" && a.len() == 2 {
+        return state_done(state_rpc(port,id,"Page.removeScriptToEvaluateOnNewDocument","{\"identifier\":${std.json.encode(a[1])}}")?)?
+    }
+    dispatch(port,id,a)?
+}
+
+pub fn main() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    cli() catch { std.sys.IoError { .. } => error("I/O failed. Check browser, session and file permissions.") }
 }

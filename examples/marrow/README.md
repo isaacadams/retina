@@ -6,10 +6,9 @@ From the repo root, serve the fictional sample catalog in a separate terminal.
 python3 -m http.server 18372 --bind 127.0.0.1 --directory examples/marrow
 ```
 
-With a dedicated Chromium running as in the main README, try the following commands. Verify the references in the snapshot before using them.
+Try the following commands. Verify the references in the snapshot before using them.
 
 ```sh
-export RETINA_SESSION=$(./retina start)
 ./retina open http://127.0.0.1:18372
 ./retina wait --text "Save sample"
 ./retina snapshot -i

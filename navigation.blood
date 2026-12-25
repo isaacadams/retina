@@ -1,0 +1,107 @@
+namespace retina
+
+priv fn eval_text(port: u16,id: str,src: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let raw = state_rpc(port,id,"Runtime.evaluate","{\"returnByValue\":true,\"expression\":${std.json.encode(src)}}")?
+    let v = std.json.Value.parse(raw) ?? return ""
+    let inner = v.get("result") ?? return ""
+    field(inner,"value")
+}
+
+priv fn navigate(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let op = a[0]
+    let method = "Page.navigate"
+    let params = "{}"
+    if op == "open" || op == "goto" || op == "navigate" || op == "read" {
+        if a.len() != 2 && !(a.len() == 4 && a[2] == "--wait-until") { return error("expected URL") }
+        let url = a[1].clone()
+        if !url.contains(":") || url.starts_with("localhost:") || url.starts_with("127.0.0.1:") { url = "https://$url" }
+        if !url.starts_with("https://") && !url.starts_with("http://") && url != "about:blank" { return error("expected http or https URL") }
+        params = "{\"url\":${std.json.encode(url)}}"
+    } else if op == "reload" && a.len() == 1 { method = "Page.reload" }
+    else if op == "pushstate" && a.len() == 2 {
+        if eval_text(port,id,"(history.pushState(null,'',${std.json.encode(a[1])}),location.href)")?.is_empty() { return error("pushstate failed") }
+        return 0
+    } else if (op == "back" || op == "forward") && a.len() == 1 {
+        let history = std.json.Value.parse(state_rpc(port,id,"Page.getNavigationHistory","{}")?) ?? return error("history unavailable")
+        let entries = history.get("entries") ?? return error("history unavailable")
+        let current = history.get("currentIndex") ?? history
+        let i = current.as_u64() ?? 0
+        if op == "back" && i == 0 { return error("no previous page") }
+        let row = entries.at(if op == "back" { i-1 } else { i+1 }) ?? return error("no history entry")
+        let entry = row.get("id") ?? return error("history entry missing")
+        method = "Page.navigateToHistoryEntry"
+        params = "{\"entryId\":${entry.encode()}}"
+    } else { return error("invalid navigation arguments") }
+    let raw = state_rpc(port,id,method,params)?
+    let reply = std.json.Value.parse(raw) ?? return error("navigation failed")
+    let reason = field(reply,"errorText")
+    if !reason.is_empty() { return error(reason) }
+    let loader = field(reply,"loaderId")
+    let end = std.sys.Clock.now()+15000000000
+    while std.sys.Clock.now() < end {
+        if loader.is_empty() || state_frame(port,id,"loaderId")? == loader {
+            let ready = eval_text(port,id,"document.readyState")?
+            if ready == "complete" || (ready == "interactive" && a.len() == 4 && a[3] == "domcontentloaded") {
+                if op != "read" {
+                    let title = eval_text(port,id,"document.title")?
+                    let url = eval_text(port,id,"location.href")?
+                    std.sys.Stdio.write_out("✓ $title\n  $url\n")?
+                }
+                return 0
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    error("navigation timed out")
+}
+
+priv fn debug_command(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let op = a[0]
+    if op == "console" || op == "errors" || (op == "network" && a.len() >= 2 && a[1] == "requests") {
+        let m = if op == "console" { "Retina.logs" } else if op == "errors" { "Retina.errors" } else { "Retina.requests" }
+        let filter = ""
+        let clear = false
+        let i: u64 = if op == "network" { 2 } else { 1 }
+        while i < a.len() {
+            if a[i] == "--clear" { clear = true }
+            else if a[i] == "--filter" && i+1 < a.len() { i += 1; filter = a[i].clone() }
+            else { return error("invalid log option") }
+            i += 1
+        }
+        let data = std.json.Value.parse(state_rpc(port,id,m,"{\"clear\":$clear}")?) ?? return error("log unavailable")
+        for line in field(data,"data").lines() { if line.contains(filter) { std.sys.Stdio.write_out("$line\n")? } }
+        return 0
+    }
+    if op == "dialog" && a.len() >= 2 {
+        if a[1] != "accept" && a[1] != "dismiss" { return error("expected accept or dismiss") }
+        let text = if a.len() == 3 { a[2].clone() } else { "" }
+        let accept = a[1] == "accept"
+        return state_done(state_rpc(port,id,"Page.handleJavaScriptDialog","{\"accept\":$accept,\"promptText\":${std.json.encode(text)}}")?)?
+    }
+    if (op == "trace" || op == "profiler") && a.len() >= 2 {
+        if a[1] == "start" {
+            if op == "trace" { return state_done(state_rpc(port,id,"Tracing.start",r#"{"categories":"devtools.timeline,blink.user_timing"}"#)?)? }
+            if state_rpc(port,id,"Profiler.enable","{}")?.is_empty() { return error("profiler unavailable") }
+            return state_done(state_rpc(port,id,"Profiler.start","{}")?)?
+        }
+        if a[1] == "stop" {
+            let path = if a.len() == 3 { a[2].clone() } else if op == "trace" { "trace.json" } else { "profile.cpuprofile" }
+            let data = state_rpc(port,id,if op == "trace" { "Tracing.end" } else { "Profiler.stop" },"{}")?
+            if data.is_empty() { return error("cannot stop recording") }
+            if op == "profiler" {
+                let doc = std.json.Doc.parse(data) ?? return error("invalid profile")
+                let profile = doc.root().get("profile") ?? return error("missing profile")
+                data = profile.encode()
+            }
+            std.sys.Fs.write_atomic(path,std.bytes.of_str(data))?
+            std.sys.Stdio.write_out("$path\n")?
+            return 0
+        }
+    }
+    if op == "vitals" {
+        let report = eval_text(port,id,r#"JSON.stringify({TTFB:performance.getEntriesByType('navigation')[0]?.responseStart,FCP:performance.getEntriesByName('first-contentful-paint')[0]?.startTime,resources:performance.getEntriesByType('resource').length,domNodes:document.querySelectorAll('*').length})"#)?
+        std.sys.Stdio.write_out("$report\n")?
+        return 0
+    }
+    126
+}

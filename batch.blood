@@ -1,0 +1,180 @@
+namespace retina
+
+// Tokenize one quoted batch operand without shell expansion or evaluation.
+priv fn batch_words(line: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let word = ""
+    let quoted: u64 = 0
+    let escaped = false
+    let began = false
+    for c in line.chars() {
+        if escaped {
+            std.text.push_char(mut word,c)
+            escaped = false
+        } else if c == 92 && quoted != 39 {
+            began = true
+            escaped = true
+        } else if quoted != 0 {
+            if c == quoted { quoted = 0 }
+            else { std.text.push_char(mut word,c) }
+        } else if c == 34 || c == 39 {
+            quoted = if c == 34 { 34 } else { 39 }
+            began = true
+        } else if c == 32 || c == 9 || c == 10 || c == 13 {
+            if began { words.push(word.clone()); word = ""; began = false }
+        } else {
+            std.text.push_char(mut word,c)
+            began = true
+        }
+    }
+    if escaped || quoted != 0 { return [] }
+    if began { words.push(word.clone()) }
+    words
+}
+
+priv fn batch_data(cmd: Vec<str>, output: str) -> str {
+    if cmd[0] == "storage" || cmd[0] == "cookies" || cmd[0] == "snapshot" {
+        if (try std.json.Doc.parse(output)) is .Ok(doc) {
+            if cmd[0] == "snapshot" {
+                if doc.root().get("data") is .Some(data) { return data.encode() }
+            } else if doc.root().is_object() { return doc.root().encode() }
+        }
+    }
+    if cmd[0] == "open" || cmd[0] == "navigate" || cmd[0] == "goto" {
+        let lines = output.lines()
+        if lines.len() == 2 && lines[0].starts_with("✓ ") {
+            let title = lines[0][4..lines[0].len()].clone()
+            return "{\"title\":${std.json.encode(title)},\"url\":${std.json.encode(lines[1].trim())}}"
+        }
+    }
+    let key = "result"
+    if cmd[0] == "get" && cmd.len() > 1 { key = cmd[1].clone() }
+    if cmd[0] == "is" && cmd.len() > 1 { key = cmd[1].clone() }
+    if cmd[0] == "snapshot" { key = "snapshot" }
+    if cmd[0] == "screenshot" || cmd[0] == "pdf" { key = "path" }
+    let value = std.json.encode(output)
+    if cmd[0] == "eval" || cmd[0] == "is" || (cmd[0] == "get" && (key == "count" || key == "box" || key == "styles")) {
+        if (try std.json.Doc.parse(output)) is .Ok(doc) { value = doc.root().encode() }
+    }
+    if cmd[0] != "get" && cmd[0] != "eval" && (output.is_empty() || output == "✓ Done") { return "{}" }
+    "{${std.json.encode(key)}:$value}"
+}
+
+priv fn batch_line(text: str) -> str {
+    if text.ends_with("\n") { text[0..text.len()-1].clone() } else { text.clone() }
+}
+
+priv fn batch_failure(msg: str, json: bool) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !json { return error(msg) }
+    std.sys.Stdio.write_out("{\"success\":false,\"data\":null,\"error\":${std.json.encode(msg)}}\n")?
+    1
+}
+
+priv fn wrapped(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let prefix: Vec<str> = []
+    let operands: Vec<str> = []
+    let json = false
+    let bail = false
+    let omit = false
+    let literal = false
+    let i: u64 = 0
+    while i < args.len() {
+        let x = args[i]
+        i += 1
+        if literal { operands.push(x.clone()); continue }
+        if x == "--" { literal = true; operands.push(x.clone()); continue }
+        if x == "--json" { json = true; continue }
+        if x == "--session" || x == "--cdp" || x == "--args" || x == "--profile" || x == "--proxy" || x == "--init-script" || x == "--user-agent" || x == "--executable-path" {
+            if i == args.len() { return batch_failure("missing global option value",json)? }
+            prefix.push(x.clone())
+            prefix.push(args[i].clone())
+            i += 1
+            continue
+        }
+        if x == "--headed" { prefix.push(x.clone()); continue }
+        if !operands.is_empty() && operands[0] == "batch" {
+            if x == "--bail" { bail = true; continue }
+            if x == "--omit-command" { omit = true; continue }
+        }
+        operands.push(x.clone())
+    }
+    if operands.is_empty() { return 126 }
+    let batch = operands[0] == "batch"
+    if !batch && (!json || operands[0] == "snapshot") { return 126 }
+    if omit && !json { return error("--omit-command requires --json") }
+    let commands: Vec<Vec<str>> = []
+    if !batch { commands.push(operands.clone()) }
+    else if operands.len() == 1 {
+        let raw = std.sys.Stdio.read_all_bytes(1048576)?
+        commands = std.json.decode<Vec<Vec<str>>>(std.text.from_utf8(std.bytes.Bytes.into_vec(move raw)) ?? "") ?? return batch_failure("expected a JSON array of command arrays",json)?
+    } else {
+        for n in 1..operands.len() {
+            if n == 1 && operands[n] == "--" { continue }
+            commands.push(batch_words(operands[n]))
+        }
+    }
+    if commands.is_empty() || commands.len() > 1024 { return batch_failure("expected 1 to 1024 commands",json)? }
+    // Validate every item before any side effects. Nested wrappers are disallowed.
+    for cmd in commands {
+        if cmd.is_empty() || cmd[0].is_empty() || cmd[0].starts_with("-") || cmd[0] == "batch" || cmd[0] == "__serve" {
+            return batch_failure("invalid command or nested batch",json)?
+        }
+        if batch {
+            for x in cmd {
+                if x == "--" { break }
+                if x == "--json" || x == "--session" || x == "--cdp" || x == "--profile" || x == "--proxy" || x == "--init-script" || x == "--user-agent" || x == "--executable-path" || x == "--args" || x == "--headed" {
+                    return batch_failure("place global options outside batch items",json)?
+                }
+                if x == "--all" && (cmd[0] == "close" || cmd[0] == "quit" || cmd[0] == "exit") { return batch_failure("close --all cannot run in batch",json)? }
+            }
+        }
+    }
+    let failed = false
+    if batch && json { std.sys.Stdio.write_out("[")? }
+    for n in 0..commands.len() {
+        let cmd = commands[n]
+        let argv = prefix.clone()
+        for word in cmd { argv.push(word.clone()) }
+        if json && cmd[0] == "cookies" { argv[prefix.len()] = "__cookies_json" }
+        if json && cmd[0] == "storage" { argv[prefix.len()] = "__storage_json" }
+        if json && cmd[0] == "snapshot" { argv.push("--json") }
+        let child = std.sys.Command { program: "/proc/self/exe", args: move argv, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 0 }
+        let result = std.sys.run_bytes(child,16777216) ?? {
+            if json {
+                if n > 0 { std.sys.Stdio.write_out(",")? }
+                let _ = batch_failure("unable to start command",true)?
+                if batch { std.sys.Stdio.write_out("]\n")? }
+                return 1
+            }
+            return error("unable to start command")
+        }
+        let ok = (result.status is .Code { code: 0 }) && !result.truncated
+        let output = batch_line(std.text.from_utf8_lossy(result.stdout.view_of()))
+        let detail = batch_line(std.text.from_utf8_lossy(result.stderr.view_of()))
+        if !ok { failed = true }
+        if json {
+            if n > 0 { std.sys.Stdio.write_out(",")? }
+            let tag = if !batch { "\"data\":" }
+                else if omit { "\"index\":$n,\"result\":" }
+                else { "\"command\":${std.json.encode(cmd)},\"result\":" }
+            let data = if ok { batch_data(cmd,output) } else { "null" }
+            let reason = if ok { "null" } else if result.truncated { "\"output too large\"" }
+                else if detail.is_empty() { "\"command failed\"" } else { std.json.encode(detail) }
+            std.sys.Stdio.write_out("{$tag$data,\"success\":$ok,\"error\":$reason}")?
+        } else {
+            if n > 0 { std.sys.Stdio.write_out("\n")? }
+            std.sys.Stdio.write_out(result.stdout.view_of())?
+            if !detail.is_empty() { std.sys.Stdio.eprintln(detail) }
+            if result.truncated { std.sys.Stdio.eprintln("output too large") }
+        }
+        if !ok && bail { break }
+    }
+    if json { std.sys.Stdio.write_out(if batch { "]\n" } else { "\n" })? }
+    if failed { 1 } else { 0 }
+}
+
+test "batch operands quote without expansion" {
+    let words = batch_words("fill '#field' \"\" 'foo'")
+    assert words.len() == 4 && words[2].is_empty() && words[3] == "foo"
+    assert batch_words("fill 'bad").is_empty()
+}
