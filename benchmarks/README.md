@@ -38,3 +38,23 @@ python3 benchmarks/paired.py ./retina /path/to/agent-browser --normalize > bench
 python3 benchmarks/report.py repeat.jsonl
 python3 benchmarks/report.py repeat-control.jsonl
 ```
+
+## Six form workflows
+
+We also tested [Retina 8e772bd](https://github.com/isaacadams/retina/tree/8e772bd352e772c5640ab3cd3de873a5ed217a00) on six forms. This time the model generated complete command plans. Each tool received the same example, one interactive snapshot per task and a 96-token completion budget. A strict parser allowed up to six fill, check, uncheck and click commands against visible refs. Each valid command ran against Chromium until completion or a rejected step. All outcomes were graded by the resulting page text, including form values and submit choice. There were no retries. The first form came from the Marrow demo and the other five were local fixtures. No transactions left the browser.
+
+| CLI | Completed | Input | Output | Total tokens | Wall seconds | Outside inference (s) | Est. USD | Est. USD / success |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Retina | 4/6 | 1,210 | 131 | 1,341 | 24.955 | 0.722 | 0.001386 | 0.000347 |
+| agent-browser | 4/6 | 1,229 | 148 | 1,377 | 27.605 | 1.881 | 0.001534 | 0.000383 |
+
+The two runs produced identical final states. Both succeeded on sample registration, shipping, display preferences and returns. Both left the subscriber name blank and chose Publish when the instruction required Save draft. A real agent should require explicit approval for consequential actions. Differences in timing include model variation and command count. These small samples cannot establish that one language or CLI is generally faster.
+
+[Scored plans and outcomes](forms.jsonl) · [Harness](forms.py) · [Pilot](forms-pilot.jsonl)
+
+The pilot scored 1/6 for each tool. It used a syntax description without a worked example. The model frequently omitted values or generated extra steps. The pilot parser also rejected refs with additional checkbox metadata. We fixed the parser and added one example for both tools, then reran the full set. The pilot is kept separate because the parser and prompts changed. The scored run uses native refs and the same runtime pricing assumptions as the earlier tasks.
+
+```sh
+python3 benchmarks/forms.py ./retina /path/to/agent-browser > benchmarks/repeat-forms.jsonl
+python3 benchmarks/report.py repeat-forms.jsonl
+```

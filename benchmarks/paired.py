@@ -37,9 +37,9 @@ class Page(BaseHTTPRequestHandler):
         self.send_response(200); self.send_header('Content-Type','text/html')
         self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(html.encode())
 
-def ask(prompt):
+def ask(prompt,limit=16):
     data=dict(messages=[dict(role='user',content=prompt)],seed=451,temperature=0,
-              max_tokens=16,cache_prompt=False)
+              max_tokens=limit,cache_prompt=False)
     req=urllib.request.Request('http://127.0.0.1:18755/v1/chat/completions',
         data=json.dumps(data).encode(),headers={'Content-Type':'application/json'})
     with urllib.request.urlopen(req,timeout=120) as response: out=json.load(response)
@@ -79,13 +79,13 @@ def trial(run,tool,idx,url,normalize):
         error=error,seconds=elapsed,inference_seconds=elapsed_model,turns=turns,
         **{k:sum(x[k] for x in turns) for k in ('input','output','total')})
 
-def main():
+def main(page=Page,attempt=trial,count=8):
     ap=argparse.ArgumentParser()
     ap.add_argument('retina');ap.add_argument('reference');ap.add_argument('--no-sandbox',action='store_true')
     ap.add_argument('--normalize',action='store_true')
     ap.add_argument('--test',action='store_true')
     args=ap.parse_args()
-    server=ThreadingHTTPServer(('127.0.0.1',0),Page)
+    server=ThreadingHTTPServer(('127.0.0.1',0),page)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     url=f'http://127.0.0.1:{server.server_port}/'
     with tempfile.TemporaryDirectory() as root:
@@ -111,10 +111,10 @@ def main():
         try:
             setup('Retina',args.retina);setup('agent-browser',args.reference)
             ask('Reply only with @e1.')
-            orders=[0,1]*4;random.Random(91).shuffle(orders)
+            orders=[0,1]*(count//2);random.Random(91).shuffle(orders)
             for i,order in enumerate(orders):
                 for tool in list(runners)[::1-2*order]:
-                    print(json.dumps(trial(runners[tool],tool,i,url,args.normalize)),flush=True)
+                    print(json.dumps(attempt(runners[tool],tool,i,url,args.normalize)),flush=True)
                 if args.test:break
         finally:
             for run in runners.values():

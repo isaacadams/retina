@@ -29,3 +29,9 @@ jobs:
           TEST_NO_SANDBOX: "1"
           RETINA_EXECUTABLE_PATH: /usr/bin/google-chrome
         run: python3 tests/integration.py
+      - name: Verify paired AI trial accounting and matched prompts
+        run: |
+          python3 benchmarks/report.py
+          python3 benchmarks/report.py control.jsonl
+          python3 benchmarks/report.py forms.jsonl
+          python3 benchmarks/report.py forms-pilot.jsonl

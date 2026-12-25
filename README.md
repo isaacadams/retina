@@ -35,7 +35,7 @@ Serve the checkout fixture in another terminal with `python3 -m http.server 8000
 
 Use `--session NAME` for a separate profile, `--cdp PORT` to attach to a dedicated browser on loopback, or `--headed` on launch. For the original explicit-tab workflow, set `RETINA_PORT`, run `RETINA_SESSION=$(./retina start)` and export `RETINA_SESSION`. That environment variable pins a tab, so unset it for tab switching. Closing a managed session closes the browser. Closing an attached tab closes that tab.
 
-[Paired browser benchmark](benchmarks/) · Eight two-step tasks using a local model, with a separate control for reference numbering.
+[Paired browser benchmark](benchmarks/) · Eight two-step tasks, a reference-numbering control and six forms with model-generated action plans.
 
 ## Agent workflows
 
