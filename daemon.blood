@@ -55,6 +55,9 @@ priv fn wire(fd: std.os.Fd, data: str) needs { std.sys.Poll, std.sys.Unix, std.s
 }
 
 priv struct Events {
+    har: Har = Har {}
+    serial: u64 = 10
+    recorder: Recorder = Recorder {}
     requests: Vec<str> = []
     logs: Vec<str> = []
     errors: Vec<str> = []
@@ -110,10 +113,12 @@ priv fn paused(fd: std.os.Fd, p: std.json.Value, events: Events) needs { std.sys
     wire(fd,"{\"id\":9,\"method\":\"$method\",\"params\":{\"requestId\":${std.json.encode(key)}$extra}}")?
 }
 
-priv fn event(fd: std.os.Fd, mut events: Events, raw: str) needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
+priv fn event(fd: std.os.Fd, mut events: Events, raw: str) needs { std.sys.Clock, std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
     let v = std.json.Value.parse(raw) ?? return
     let p = v.get("params") ?? return
     let m = field(v,"method")
+    har_event(mut events.har,m,p)
+    if m == "Page.screencastFrame" { recorder_frame(fd,mut events.recorder,p)?; return }
     if m == "Network.requestWillBeSent" {
         let q = p.get("request") ?? return
         add_event(mut events.requests,"${field(q,"method")} ${field(q,"url")}")
@@ -169,6 +174,7 @@ priv fn next_packet(fd: std.os.Fd, mut rx: std.bytes.Bytes, mut msg: std.bytes.B
 
 priv fn local_cmd(m: str, params: std.json.Value, mut events: Events) -> str {
     let ok = r#"{"id":1,"result":{}}"#
+    if m.starts_with("Retina.har") { return har_local(mut events.har,m,params) }
     if m == "Retina.frame" {
         let key = params.get("contextId") ?? return "{}"
         events.context = key.as_u64() ?? return "{}"
@@ -205,12 +211,14 @@ priv fn local_cmd(m: str, params: std.json.Value, mut events: Events) -> str {
     "{\"result\":{\"data\":${std.json.encode(data)}}}"
 }
 
-priv fn handle(fd: std.os.Fd, client: std.os.Fd, mut rx: std.bytes.Bytes, mut msg: std.bytes.Bytes, mut events: Events) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn handle(fd: std.os.Fd, client: std.os.Fd, mut rx: std.bytes.Bytes, mut msg: std.bytes.Bytes, mut events: Events) -> bool needs { std.sys.Fs, std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     let req = message(client,std.sys.Clock.now()+2500000000)?
     if req == "ping\n" { std.sys.Net.send(client,"ok\n")?; return true }
+    if !req.starts_with("{\"id\":1,") { return false }
     let v = std.json.Value.parse(req) ?? return true
     let m = field(v,"method")
     let params = v.get("params") ?? v
+    if m == "Retina.record" { let reply = recorder_local(mut events.recorder,params); std.sys.Net.send(client,"$reply\n")?; return true }
     if m.starts_with("Retina.") {
         let answer = local_cmd(m,params,mut events)
         std.sys.Net.send(client,"$answer\n")?
@@ -218,17 +226,21 @@ priv fn handle(fd: std.os.Fd, client: std.os.Fd, mut rx: std.bytes.Bytes, mut ms
     }
     if m == "Tracing.start" { events.tracing = true; events.trace = [] }
     if m == "Page.navigate" || m == "Page.reload" || m == "Page.navigateToHistoryEntry" { events.context = 0 }
+    // A dialog can pause the previous command until after the next command.
+    // A distinct ID prevents a late response from satisfying the wrong caller.
+    events.serial += 1
+    let tag = "{\"id\":${events.serial},"
     if events.context != 0 && m == "Runtime.evaluate" {
         let obj = params.encode()
-        wire(fd,"{\"id\":1,\"method\":\"Runtime.evaluate\",\"params\":{\"contextId\":${events.context},${obj[1..obj.len()]}}")?
-    } else { wire(fd,req)? }
+        wire(fd,"$tag\"method\":\"Runtime.evaluate\",\"params\":{\"contextId\":${events.context},${obj[1..obj.len()]}}")?
+    } else { wire(fd,"$tag${req[8..req.len()]}")? }
     let end = std.sys.Clock.now()+16000000000
     let done = false
     while std.sys.Clock.now() < end {
         let raw = next_packet(fd,mut rx,mut msg)?
         if raw == "closed" { break }
         if raw.is_empty() { if !ready(fd,end)? { break }; continue }
-        if raw.starts_with("{\"id\":1,") {
+        if raw.starts_with(tag) {
             if m != "Tracing.end" || raw.contains("\"error\":") {
                 std.sys.Net.send(client,"$raw\n")?
                 return true

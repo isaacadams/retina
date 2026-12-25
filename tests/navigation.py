@@ -25,7 +25,8 @@ with tempfile.TemporaryDirectory() as root:
         run('pushstate','/cart')
         assert run('get','url')==url+'cart'
         run('tab','new',url)
-        assert len(run('tab','list').splitlines())==2
+        tab_list = run('tab', 'list')
+        assert len(tab_list.splitlines()) == 2, tab_list
         run('tab','close')
         assert run('get','url')==url+'cart'
         run('eval',"console.log('hello from the page')")

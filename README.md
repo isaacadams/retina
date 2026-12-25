@@ -49,6 +49,24 @@ Use `--session NAME` for a separate profile, `--cdp PORT` to attach to a dedicat
 
 MCP uses newline-delimited JSON-RPC over stdio. Its tool allowlist excludes arbitrary eval and file transfers. The client inherits the session environment. See `./retina --help` for other commands.
 
+## Capture and inspect
+
+```sh
+./retina network har start
+./retina record start demo.webm --fps 12
+./retina reload
+./retina record stop
+./retina network har stop page.har
+./retina stream enable
+./retina stream disable
+```
+
+Recordings use Chromium VP8 frames and a Blood WebM writer. Use a fresh output path and a fixed viewport. Recording stops at 64 MiB of frame payload, 18,000 frames or one hour. Stop recording before closing the tab. The read-only viewer accepts one client at a time on loopback. Keep the printed viewer URL private. It grants access to the visible screen.
+
+HAR export captures up to 2,048 HTTP(S) requests on the selected tab. It omits query strings, fragments, URL credentials, cookie and authorization headers and request bodies. The optional `--content text` and `--content all` modes can expose sensitive responses. Even redacted archives can contain private paths.
+
+`state save --name NAME` saves unencrypted state in a private directory. `state list`, `state show NAME`, `state rename OLD NEW`, `state clear NAME` and `state clean --older-than DAYS` manage those files. Use `state load --name NAME` from the matching origin. Saved state can include cookies for the browser context.
+
 ## Privacy and limits
 
 Use a disposable browser with trusted local users. Debugging ports can control the browser. The private directory `RETINA_HOME` defaults to `~/.retina` and stores session metadata and persistent profiles. Closing the browser leaves profile contents on disk. Treat saved state files, traces, screenshots and logs as sensitive. Capture paths can be overwritten.

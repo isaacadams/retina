@@ -18,6 +18,9 @@ with tempfile.TemporaryDirectory() as temp:
     try:
         run("./retina", *(["--args", "--no-sandbox"] if opts else []), "open", "about:blank")
         run("bash", "tests/actions.frame.sh")
+        run("bash", "tests/record.sh")
+        run(sys.executable, "tests/har.py")
+        run(sys.executable, "tests/stream.py")
     finally:
         run("./retina", "close")
     browser = subprocess.Popen([chrome, "--headless", "--remote-debugging-port=0",
@@ -31,7 +34,7 @@ with tempfile.TemporaryDirectory() as temp:
         env["RETINA_SESSION"] = subprocess.check_output(["./retina", "start"], env=env, text=True).strip()
         for script in ("smoke", "actions", "capture"):
             run("bash", "tests/" + script + ".sh")
-        for script in ("state", "batch", "mcp"):
+        for script in ("state", "batch", "mcp", "state_files"):
             run(sys.executable, "tests/" + script + ".py")
         run("./retina", "close")
     finally:

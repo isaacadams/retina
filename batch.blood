@@ -91,7 +91,7 @@ priv fn wrapped(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, st
             i += 1
             continue
         }
-        if x == "--headed" { prefix.push(x.clone()); continue }
+        if x == "--auto-connect" || x == "--headed" { prefix.push(x.clone()); continue }
         if !operands.is_empty() && operands[0] == "batch" {
             if x == "--bail" { bail = true; continue }
             if x == "--omit-command" { omit = true; continue }

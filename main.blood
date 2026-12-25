@@ -8,7 +8,8 @@ Actions: click, dblclick, tap, hover, fill, type, press, keyboard, check, unchec
          upload, download, focus, drag, scroll, scrollintoview, mouse, frame, dialog
 Inspect: get, is, find, wait, eval, highlight, screenshot [PATH], pdf PATH
 State:   cookies, storage, state save|load|show, set, clipboard, network route|unroute|requests
-Debug:   console, errors, profiler start|stop, trace start|stop, vitals
+Debug:   console, errors, profiler start|stop, trace start|stop, vitals, network har
+Media:   record start|stop, stream enable|disable|status, dashboard
 Session: session [list], connect PORT, start (returns a tab ID for RETINA_SESSION)
 Launch:  --headed --executable-path PATH --args FLAG,FLAG --profile DIR --user-agent TEXT
 Linux. Use a private RETINA_HOME. Sessions keep cookies and data on disk.
@@ -136,6 +137,8 @@ priv fn dispatch(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.
         std.sys.Stdio.write_out("$text\n")?
         return 0
     }
+    if op == "record" { return record_command(port,id,a)? }
+    if a.len() > 1 && op == "network" && a[1] == "har" { return har_command(port,id,a)? }
     let state = state_commands(port,id,a)?
     if state != 126 { return state }
     let debug = debug_command(port,id,a)?
@@ -158,6 +161,12 @@ priv fn cli() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Pro
     if !std.sys.Fs.exists(root)? { std.sys.Fs.create_dir_mode(root,448) ?? () }
     let info = std.sys.Fs.lstat(root)?
     if info.kind != .Dir || (info.mode & 63) != 0 { return error("RETINA_HOME must be a private directory") }
+    if args[0] == "__stream" && args.len() == 4 && valid(args[2]) {
+        let p = std.num.parse_u64(args[1]) ?? 0
+        let n = std.num.parse_u64(args[3]) ?? 65536
+        if p == 0 || p > 65535 || n > 65535 { return 1 }
+        return stream_server(p.to_u16(),args[2],n.to_u16())?
+    }
     if args[0] == "__serve" && args.len() == 3 && valid(args[2]) {
         let p = std.num.parse_u64(args[1]) ?? 0
         if p == 0 || p > 65535 { return 1 }
@@ -181,6 +190,7 @@ priv fn cli() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Pro
         if literal { a.push(x.clone()); continue }
         if x == "--" { literal = true; if !a.is_empty() { a.push("--") } }
         else if x == "--json" { json = true }
+        else if x == "--auto-connect" { if number.is_empty() { number = "9222" } }
         else if x == "--headed" { headed = true }
         else if x == "--profile" || x == "--user-agent" || x == "--init-script" || x == "--proxy" {
             if i == args.len() { return error("missing option value") }
@@ -204,7 +214,35 @@ priv fn cli() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Pro
     if a[0] == "quit" || a[0] == "exit" { a[0] = "close" }
     let op = a[0].clone()
     if json && op == "snapshot" { a.push("--json") }
-    if op == "connect" && a.len() == 2 { number = a[1].clone() }
+    if op == "connect" {
+        if a.len() != 2 { return error("connect requires a loopback CDP port") }
+        number = a[1].clone()
+    }
+    for prefix in ["http://127.0.0.1:", "http://localhost:"] {
+        if number.starts_with(prefix) {
+            number = number[prefix.len()..number.len()].clone()
+            if number.ends_with("/") { number = number[0..number.len()-1].clone() }
+        }
+    }
+    if op == "connect" && number.is_empty() { return error("missing CDP port") }
+    if op == "state" && a.len() > 1 && a[1] != "save" && a[1] != "load" { return state_file(0,"",a)? }
+    if op == "close" && a.len() > 1 && (a.len() != 2 || a[1] != "--all") { return error("unexpected close option") }
+    if op == "close" && a.len() == 2 && a[1] == "--all" {
+        if !id.is_empty() || !number.is_empty() { return error("unset tab and port overrides to close managed sessions") }
+        let failed = false
+        for item in std.sys.Fs.list(root)? {
+            if !item.name.ends_with(".json") { continue }
+            let key = item.name[0..item.name.len()-5].clone()
+            if !valid(key) { continue }
+            let stored = std.json.decode<Session>(std.sys.Fs.read_text("$root/${item.name}") ?? "") ?? continue
+            if !stored.managed { continue }
+            let child = std.sys.Command { program: "/proc/self/exe", args: ["--session",key.clone(),"close"], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 30000000000 }
+            let result = std.sys.run_bytes(child,65536)?
+            if !(result.status is .Code { code: 0 }) { failed = true }
+        }
+        if failed { return error("some managed sessions could not close") }
+        return 0
+    }
     if op == "session" {
         if a.len() == 2 && a[1] == "list" {
             for item in std.sys.Fs.list(root)? {
@@ -235,6 +273,18 @@ priv fn cli() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Pro
         id = old.id.clone()
         managed = old.managed
     }
+    if managed && !std.sys.Fs.exists(sock(port,id))? {
+        let pages = tabs(port) ?? []
+        let alive = false
+        for page in pages { if field(page,"id") == id { alive = true } }
+        if !alive {
+            std.sys.Fs.remove(path) ?? ()
+            if op == "close" { return 0 }
+            if op != "open" && op != "navigate" && op != "goto" { return error("session ended, open a page first") }
+            port = 0
+            id = ""
+        }
+    }
     if port == 0 {
         if op == "close" { return 0 }
         if !headed { flags.push("--headless") }
@@ -244,7 +294,17 @@ priv fn cli() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Pro
         managed = true
     }
     if id.is_empty() {
-        let pages = tabs(port)?
+        // DevToolsActivePort can appear before the launch target is listed.
+        // Wait for Chromium's about:blank instead of creating a second tab.
+        let pages = tabs(port) ?? []
+        if managed {
+            for retry in 0..100 {
+                if !pages.is_empty() { break }
+                std.sys.Clock.sleep(std.time.millis(20))
+                pages = tabs(port) ?? []
+            }
+            if pages.is_empty() { return error("Chromium did not publish its initial tab") }
+        }
         if pages.is_empty() { id = new_tab(port)? } else { id = field(pages[0],"id") }
         save(path, Session { port, id: id.clone(), managed })?
     }
@@ -306,6 +366,7 @@ priv fn cli() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Pro
         return 0
     }
     if !ensure(port,id)? { return error("cannot start CDP session, check browser and RETINA_HOME") }
+    if op == "stream" || op == "dashboard" { return streaming(port,id,a)? }
     if !init.is_empty() {
         let res = state_rpc(port,id,"Page.addScriptToEvaluateOnNewDocument","{\"source\":${std.json.encode(init)}}")?
         let doc = std.json.Value.parse(res) ?? return error("cannot register init script")

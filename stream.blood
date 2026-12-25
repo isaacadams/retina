@@ -1,0 +1,87 @@
+namespace retina
+
+// A loopback, read-only viewer. A per-launch capability URL protects both
+// the viewer and WebSocket against unrelated sites and other local clients.
+priv fn viewer(client: std.os.Fd, port: u16, id: str, info: str, addr: str, token: str) needs { std.sys.Fs, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError } {
+    let rx = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now()+2000000000
+    let ws = false
+    let key = ""
+    while rx.len() < 8192 {
+        if !receive(client,mut rx,until)? { return }
+        let req = std.text.from_utf8_lossy(rx.view_of())
+        if !req.contains("\r\n\r\n") { continue }
+        if !req.starts_with("GET /$token HTTP/1.1\r\n") { return }
+        for line in req.split("\r\n") {
+            let lower = std.text.ascii_lower_str(line)
+            if lower.starts_with("origin:") && lower != "origin: http://$addr" { return }
+            if lower.starts_with("sec-websocket-key:") { key = line[18..line.len()].trim() }
+            if lower == "upgrade: websocket" { ws = true }
+        }
+        if !ws {
+            let html = r#"<!doctype html><meta charset=utf-8><title>Retina live</title><style>body{margin:0;background:#110b12;color:#f9eeed;font:16px monospace}header{padding:20px}img{display:block;max-width:100%;margin:auto;max-height:88vh}</style><header>RETINA &nbsp; / &nbsp; <span>Connecting</span></header><img alt="Browser stream"><script>const s=new WebSocket('ws://'+location.host+location.pathname),label=document.querySelector('span');s.onmessage=e=>{const m=JSON.parse(e.data);if(m.type==='frame'){document.querySelector('img').src='data:image/jpeg;base64,'+m.data;label.textContent='Live · read only'}};s.onclose=()=>label.textContent='Disconnected'</script>"#
+            std.sys.Net.send(client,"HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${html.len()}\r\nConnection: close\r\n\r\n$html")?
+            return
+        }
+        break
+    }
+    if !ws || key.len() != 24 { return }
+    let accept = http.websocket_accept_key(key)
+    std.sys.Net.send(client,"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n")?
+    std.sys.Net.set_nonblocking(client,true)?
+    let expected = "http://$addr/$token"
+    while (std.sys.Fs.read_text(info) ?? "") == expected {
+        let raw = state_rpc(port,id,"Page.captureScreenshot",r#"{"format":"jpeg","quality":72}"#)?
+        let v = std.json.Doc.parse(raw) ?? return
+        let data = state_field(v.root(),"data")
+        if data.is_empty() { return }
+        let packet = http.ws_encode_frame(true,1,"{\"type\":\"frame\",\"data\":\"$data\"}",.None)
+        std.sys.Net.send(client,packet.view_of())?
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+priv fn stream_server(port: u16,id: str,n: u16) -> u8 needs { std.sys.Fs, std.sys.Unix, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError } {
+    let info = "${home()}/$port-$id.stream"
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(n),std.sys.ListenOptions { backlog: 4 })?
+    defer { std.sys.Net.close_quiet(move listener) }
+    let addr = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+    let random = std.sys.Random.bytes(24) ?? return 1
+    let token = std.enc.base64_str(random.view_of(),.Standard).replace("/","_").replace("+","-")
+    let link = "http://$addr/$token"
+    std.sys.Fs.write_atomic(info,std.bytes.of_str(link))?
+    defer { if (std.sys.Fs.read_text(info) ?? "") == link { std.sys.Fs.remove(info) ?? () } }
+    while (std.sys.Fs.read_text(info) ?? "") == link && std.sys.Fs.exists(sock(port,id))? {
+        if !ready(listener,std.sys.Clock.now()+300000000)? { continue }
+        let client = std.sys.Net.accept(listener)?
+        viewer(client,port,id,info,addr,token) ?? ()
+        std.sys.Net.close_quiet(move client)
+    }
+    0
+}
+
+priv fn streaming(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let info = "${home()}/$port-$id.stream"
+    let action = if a[0] == "dashboard" { "enable" } else if a.len() >= 2 { a[1].clone() } else { "status" }
+    let link = std.sys.Fs.read_text(info) ?? ""
+    if action == "disable" {
+        if !link.is_empty() { std.sys.Fs.remove(info)? }
+        return 0
+    }
+    if action == "enable" {
+        let n = if a.len() == 4 && a[2] == "--port" { std.num.parse_u64(a[3]) ?? 65536 } else if a.len() <= 2 { 0 } else { return error("expected --port PORT") }
+        if n > 65535 { return error("invalid port") }
+        if link.is_empty() {
+            if !launch("/proc/self/exe",["__stream","$port",id.clone(),"$n"])? { return error("cannot start viewer") }
+            for i in 0..100 {
+                std.sys.Clock.sleep(std.time.millis(15))
+                link = std.sys.Fs.read_text(info) ?? continue
+                if !link.is_empty() { break }
+            }
+            if link.is_empty() { return error("could not bind stream listener") }
+        }
+    } else if action != "status" { return error("expected enable, disable or status") }
+    if link.is_empty() { link = "disabled" }
+    std.sys.Stdio.write_out("$link\n")?
+    0
+}

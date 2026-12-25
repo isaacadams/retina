@@ -1,0 +1,262 @@
+namespace retina
+
+// Chromium supplies lossy WebP screenshots. Their VP8 chunks are complete
+// keyframes, suitable for a video-only WebM track without transcoding.
+priv struct MovieFrame {
+    ms: u64
+    payload: Vec<u8>
+}
+
+priv struct Recorder {
+    path: str = ""
+    start: u64 = 0
+    fps: u64 = 30
+    width: u64 = 0
+    height: u64 = 0
+    total: u64 = 0
+    frames: Vec<MovieFrame> = []
+    failure: str = ""
+    cursor: bool = false
+}
+
+priv fn movie_le16(data: [u8], i: u64) -> u64 {
+    data[i].to_u64() + data[i+1].to_u64()*256
+}
+
+priv fn movie_payload(data: [u8]) -> Vec<u8> {
+    if data.len() < 30 || !data[0..4].eq("RIFF") || !data[8..12].eq("WEBP") { return [] }
+    let i: u64 = 12
+    while i+8 <= data.len() {
+        let len = movie_le16(data,i+4)+65536*movie_le16(data,i+6)
+        let first = i+8
+        let end = first+len
+        if end > data.len() { return [] }
+        if data[i..i+4].eq("VP8 ") {
+            if len < 10 || data[first]%2 != 0 || data[first+3] != 157 || data[first+4] != 1 || data[first+5] != 42 { return [] }
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_bytes(data[first..end])
+            return std.bytes.Bytes.into_vec(move bytes)
+        }
+        i = end + len%2
+    }
+    []
+}
+
+priv fn movie_append(mut r: Recorder, encoded: str, elapsed: u64) {
+    if !r.failure.is_empty() || r.path.is_empty() { return }
+    let n = r.frames.len()
+    if n > 0 && elapsed < r.frames[n-1].ms + 1000/r.fps { return }
+    if n >= 18000 || elapsed > 3600000 || encoded.len() > 16777216 { r.failure = "recording exceeded frame or time limit"; return }
+    let raw = std.enc.base64_decode_vec(encoded,.Standard) ?? { r.failure = "invalid frame"; return }
+    let payload = movie_payload(raw.view_of())
+    if payload.is_empty() { r.failure = "Chromium did not supply VP8 keyframes"; return }
+    let w = movie_le16(payload.view_of(),6)%16384
+    let h = movie_le16(payload.view_of(),8)%16384
+    if n == 0 { r.width = w; r.height = h }
+    if w == 0 || h == 0 || w != r.width || h != r.height { r.failure = "recording requires a fixed viewport"; return }
+    r.total += payload.len()
+    if r.total > 67108864 { r.failure = "recording exceeds 64 MiB"; return }
+    r.frames.push(MovieFrame { ms: if n == 0 { 0 } else { elapsed }, payload: move payload })
+}
+
+priv fn recorder_frame(fd: std.os.Fd, mut r: Recorder, p: std.json.Value) needs { std.sys.Poll, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let session = p.get("sessionId") ?? return
+    let sid = session.as_u64() ?? return
+    wire(fd,"{\"id\":12,\"method\":\"Page.screencastFrameAck\",\"params\":{\"sessionId\":$sid}}")?
+    if !r.path.is_empty() { movie_append(mut r,field(p,"data"),(std.sys.Clock.now()-r.start)/1000000) }
+}
+
+// Fixed four-byte EBML size fields cover the bounded movie and all blocks.
+priv fn movie_element(mut dst: std.bytes.Bytes, tag: u32, data: [u8]) {
+    if tag < 256 { dst.push_byte(tag.to_u8()) }
+    else if tag < 65536 { dst.push_u16_be(tag.to_u16()) }
+    else if tag < 16777216 { dst.push_u24_be(tag) }
+    else { dst.push_u32_be(tag) }
+    dst.push_u32_be(268435456+data.len().to_u32())
+    dst.push_bytes(data)
+}
+
+priv fn movie_number(mut dst: std.bytes.Bytes, tag: u32, n: u64) {
+    let field_bytes = std.bytes.Bytes.new()
+    field_bytes.push_u32_be(n.to_u32())
+    movie_element(mut dst,tag,field_bytes.view_of())
+}
+
+priv fn movie_block(mut dst: std.bytes.Bytes, ms: u64, payload: [u8]) {
+    // One independently decodable cluster per distinct frame.
+    let cluster = std.bytes.Bytes.new()
+    movie_number(mut cluster,0xe7,ms)
+    cluster.push_byte(0xa3)
+    cluster.push_u32_be(268435460+payload.len().to_u32())
+    cluster.push_bytes([129u8,0,0,128])
+    cluster.push_bytes(payload)
+    movie_element(mut dst,0x1f43b675,cluster.view_of())
+}
+
+priv fn movie_webm(r: Recorder, end: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(r.total+4096+r.frames.len()*32)
+    let header = std.bytes.Bytes.new()
+    movie_number(mut header,0x4286,1)
+    movie_number(mut header,0x42f7,1)
+    movie_number(mut header,0x42f2,4)
+    movie_number(mut header,0x42f3,8)
+    movie_element(mut header,0x4282,"webm")
+    movie_number(mut header,0x4287,4)
+    movie_number(mut header,0x4285,2)
+    movie_element(mut out,0x1a45dfa3,header.view_of())
+    out.push_u32_be(0x18538067)
+    out.push_u64_be(0x01ffffffffffffff)
+    let info = std.bytes.Bytes.new()
+    movie_number(mut info,0x2ad7b1,1000000)
+    movie_element(mut info,0x4d80,"Retina")
+    movie_element(mut info,0x5741,"Retina")
+    let last = r.frames[r.frames.len()-1]
+    let length = std.num.max(end,last.ms+1000/r.fps)
+    let duration = std.bytes.Bytes.new()
+    duration.push_u64_be(length.to_f64().to_bits())
+    movie_element(mut info,0x4489,duration.view_of())
+    movie_element(mut out,0x1549a966,info.view_of())
+    let video = std.bytes.Bytes.new()
+    movie_number(mut video,0xb0,r.width)
+    movie_number(mut video,0xba,r.height)
+    let track = std.bytes.Bytes.new()
+    movie_number(mut track,0xd7,1)
+    movie_number(mut track,0x73c5,1)
+    movie_number(mut track,0x83,1)
+    movie_number(mut track,0x23e383,1000000000/r.fps)
+    movie_element(mut track,0x86,"V_VP8")
+    movie_element(mut track,0xe0,video.view_of())
+    let tracks = std.bytes.Bytes.new()
+    movie_element(mut tracks,0xae,track.view_of())
+    movie_element(mut out,0x1654ae6b,tracks.view_of())
+    for f in r.frames { movie_block(mut out,f.ms,f.payload.view_of()) }
+    if length > last.ms+1000/r.fps {
+        movie_block(mut out,length-1000/r.fps,last.payload.view_of())
+    }
+    out
+}
+
+priv fn movie_save(r: Recorder, end: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(r.path),.CreateNew,384)?
+    let movie = movie_webm(r,end)
+    std.sys.Fs.write_all(fd,movie.view_of()) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close(move fd) ?? ()
+            std.sys.Fs.remove(r.path) ?? ()
+            return false
+        }
+    }
+    std.sys.Fs.close(move fd)?
+    true
+}
+
+priv fn movie_response(message: str) -> str {
+    "{\"result\":{\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn recorder_local(mut r: Recorder, params: std.json.Value) -> str needs { std.sys.Clock, std.sys.Fs } {
+    let op = field(params,"op")
+    if op == "start" {
+        if !r.path.is_empty() { return movie_response("already recording") }
+        let path = field(params,"path")
+        let fps = std.num.parse_u64(field(params,"fps")) ?? 0
+        if !path.ends_with(".webm") || fps < 1 || fps > 60 { return movie_response("invalid recording options") }
+        r = Recorder { path: move path, fps, start: std.sys.Clock.now(), cursor: field(params,"cursor") == "yes" }
+        return movie_response("ok")
+    }
+    if r.path.is_empty() { return movie_response("idle") }
+    if op == "status" { return movie_response(if r.frames.is_empty() { "waiting" } else { "ready" }) }
+    if op == "cancel" { r = Recorder {}; return movie_response("ok") }
+    if op == "stop" {
+        let seconds = (std.sys.Clock.now()-r.start)/1000000
+        let msg = if !r.failure.is_empty() { r.failure.clone() }
+            else if r.frames.is_empty() { "no video frames received" }
+            else if movie_save(r,seconds) ?? false { "saved ${r.path}" }
+            else { "could not write recording (use a fresh output path)" }
+        r = Recorder {}
+        return movie_response(msg)
+    }
+    movie_response("unknown recorder command")
+}
+
+priv fn record_rpc(port: u16,id: str,params: str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let raw = state_rpc(port,id,"Retina.record",params)?
+    let doc = std.json.Doc.parse(raw) ?? return "recording daemon unavailable"
+    let entry = doc.root().get("message") ?? return "invalid recorder response"
+    entry.as_str() ?? "invalid recorder response"
+}
+
+priv const REC_POINTER: str = r#"(()=>{
+const mark=document.createElement('div');
+mark.setAttribute('aria-hidden','true');
+mark.style.cssText='position:fixed;top:0;left:0;width:14px;height:14px;transform:translate(-50%,-50%);background:#c42746;border:2px solid white;border-radius:100%;z-index:2147483647;pointer-events:none';
+const move=e=>{mark.style.left=e.clientX+'px';mark.style.top=e.clientY+'px'};
+document.documentElement.append(mark);
+document.addEventListener('pointermove',move,true);
+window.__retinaPointerCleanup=()=>{document.removeEventListener('pointermove',move,true);mark.remove();delete window.__retinaPointerCleanup};
+return 'ok'
+})()"#
+
+priv fn record_command(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    if a.len() < 2 { return error("record start|restart PATH.webm [url] [--fps N] [--cursor] or record stop") }
+    let action = a[1]
+    if action != "start" && action != "restart" && action != "stop" { return error("unknown record mode") }
+    let args: Vec<str> = []
+    let fps: u64 = 30
+    let cursor = "no"
+    let flags = true
+    let i: u64 = 2
+    while i < a.len() {
+        let flag = a[i]
+        i += 1
+        if flags && flag == "--" { flags = false; continue }
+        if flags && flag == "--fps" && i < a.len() {
+            fps = std.num.parse_u64(a[i]) ?? 0
+            if fps < 1 || fps > 60 { return error("expected 1 to 60 frames per second") }
+            i += 1
+        } else if flags && flag == "--cursor" { cursor = "yes" }
+        else if flags && flag.starts_with("-") { return error("unknown recording option $flag") }
+        else { args.push(flag.clone()) }
+    }
+    let path = ""
+    if action != "stop" {
+        if args.is_empty() || args.len() > 2 || !args[0].ends_with(".webm") { return error("record requires a .webm path and optional URL") }
+        path = std.sys.Fs.resolve(args[0])?
+        if std.sys.Fs.exists(path)? { return error("recording path already exists") }
+    } else if a.len() != 2 { return error("record stop takes no arguments") }
+    let status = record_rpc(port,id,r#"{"op":"status"}"#)?
+    if status == "idle" && action == "stop" { return error("no recording in progress") }
+    if status != "idle" {
+        if action == "start" { return error("already recording") }
+        let _ = cdp(port,id,"Page.stopScreencast","{}")?
+        let reply = record_rpc(port,id,r#"{"op":"stop"}"#)?
+        let _ = cap_eval(port,id,"window.__retinaPointerCleanup?.()") ?? ""
+        if !reply.starts_with("saved ") { return error(reply) }
+        std.sys.Stdio.write_out("Recording $reply\n")?
+        if action == "stop" { return 0 }
+    }
+    if args.len() == 2 && navigate(port,id,["read",args[1].clone()])? != 0 { return 1 }
+    let cfg = "{\"op\":\"start\",\"path\":${std.json.encode(path)},\"fps\":\"$fps\",\"cursor\":\"$cursor\"}"
+    let started = record_rpc(port,id,cfg)?
+    if started != "ok" { return error(started) }
+    if cursor == "yes" { let _ = cap_eval(port,id,REC_POINTER) ?? "" }
+    let ok = state_rpc(port,id,"Page.startScreencast",r#"{"format":"webp","quality":85,"everyNthFrame":1}"#) ?? ""
+    if !ok.is_empty() {
+        for j in 0..50 {
+            std.sys.Clock.sleep(std.time.millis(40))
+            if record_rpc(port,id,r#"{"op":"status"}"#)? == "ready" {
+                std.sys.Stdio.write_out("Recording $path\n")?
+                return 0
+            }
+        }
+    }
+    let _ = cdp(port,id,"Page.stopScreencast","{}") ?? ""
+    let _ = record_rpc(port,id,r#"{"op":"cancel"}"#) ?? ""
+    let _ = cap_eval(port,id,"window.__retinaPointerCleanup?.()") ?? ""
+    error("no VP8 screencast frames received, check Chromium support and tab visibility")
+}
+
+test "reject invalid recording chunks" {
+    assert movie_payload("not a WebP").is_empty()
+    assert movie_payload("RIFFxxxxWEBPVP8 xxxxxxxxxxxxxxxxxxxxxxxx").is_empty()
+}

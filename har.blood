@@ -1,0 +1,221 @@
+namespace retina
+
+// Tab-local HAR capture. Retain only allowlisted CDP metadata. Never copy
+// request bodies, cookies, arbitrary headers, URL userinfo or query strings.
+@derive(std.Json)
+priv struct HarRow {
+    key: str
+    method: str
+    url: str
+    wall: i64
+    start: f64
+    headers: f64 = 0.0
+    end: f64 = 0.0
+    status: u64 = 0
+    protocol: str = ""
+    mime: str = ""
+    redirect: str = ""
+    size: i64 = -1
+    transfer: i64 = -1
+    complete: bool = false
+    failed: bool = false
+}
+
+priv struct Har {
+    active: bool = false
+    mode: str = "none"
+    rows: Vec<HarRow> = []
+    dropped: u64 = 0
+}
+
+priv fn har_url(url: str) -> str {
+    if !(url.starts_with("http://") || url.starts_with("https://")) { return "" }
+    let boundary = std.num.min(url.find("?") ?? url.len(),url.find("#") ?? url.len())
+    let clean = url[0..boundary].clone()
+    let start: u64 = if clean.starts_with("https:") { 8 } else { 7 }
+    let slash = clean.find_from("/",start) ?? clean.len()
+    let authority = clean[start..slash].clone().split("@")
+    let host = authority[authority.len()-1]
+    let end = clean.floor_char_boundary(std.num.min(4096,clean.len()))
+    if slash > end { return "" }
+    "${clean[0..start]}$host${clean[slash..end]}"
+}
+
+priv fn har_number(p: std.json.Value,k: str) -> f64 {
+    let v = p.get(k) ?? return 0.0
+    let n = std.num.parse_f64(v.encode()) ?? return 0.0
+    if n >= 0.0 && n < 9000000000000.0 { n } else { 0.0 }
+}
+
+priv fn har_status(mut row: HarRow,r: std.json.Value,t: f64) {
+    row.headers = t
+    row.status = har_number(r,"status").to_u64()
+    let mime = field(r,"mimeType")
+    if mime.len() <= 256 { row.mime = move mime }
+    let protocol = field(r,"protocol")
+    if protocol.len() <= 24 { row.protocol = move protocol }
+}
+
+priv fn har_event(mut har: Har,m: str,p: std.json.Value) {
+    if !har.active || !m.starts_with("Network.") { return }
+    let key = field(p,"requestId")
+    if key.is_empty() || key.len()>256 { return }
+    let t = har_number(p,"timestamp")
+    if m == "Network.requestWillBeSent" {
+        let req = p.get("request") ?? return
+        let url = har_url(field(req,"url"))
+        let method = field(req,"method")
+        if (try p.get("redirectResponse")) is .Ok(previous) {
+            let j = har.rows.len()
+            while j>0 {
+                j-=1
+                if har.rows[j].key != key { continue }
+                har_status(mut har.rows[j],previous,t)
+                har.rows[j].redirect = url.clone()
+                har.rows[j].end = t
+                break
+            }
+        }
+        if url.is_empty() || method.len()>32 { return }
+        if har.rows.len()>=2048 { har.dropped+=1; return }
+        let wall = har_number(p,"wallTime")
+        if wall>9223372036.0 { return }
+        har.rows.push(HarRow { key: move key,method: move method,url: move url,wall: (wall*1000.0).to_i64(),start:t })
+        return
+    }
+    if m!="Network.responseReceived" && m!="Network.loadingFinished" && m!="Network.loadingFailed" && m!="Network.dataReceived" { return }
+    let i = har.rows.len()
+    while i>0 {
+        i-=1
+        if har.rows[i].key != key || har.rows[i].end>0.0 { continue }
+        if m=="Network.responseReceived" {
+            let response = p.get("response") ?? return
+            har_status(mut har.rows[i],response,t)
+        } else if m=="Network.dataReceived" {
+            let size = har_number(p,"dataLength").to_i64()
+            har.rows[i].size = std.num.max(0,har.rows[i].size)+size
+        } else {
+            har.rows[i].end = t
+            har.rows[i].complete = m=="Network.loadingFinished"
+            har.rows[i].failed = m=="Network.loadingFailed"
+            if har.rows[i].complete { har.rows[i].transfer = har_number(p,"encodedDataLength").to_i64() }
+        }
+        return
+    }
+}
+
+// Stop returns a snapshot. Only commit clears the capture after a successful write.
+priv fn har_local(mut har: Har,m: str,params: std.json.Value) -> str {
+    let ok = r#"{"id":1,"result":{}}"#
+    if m=="Retina.harStart" {
+        if har.active { return "{}" }
+        har.active = true
+        har.mode = field(params,"mode")
+        return ok
+    }
+    if !har.active { return "{}" }
+    if m=="Retina.harStop" {
+        return "{\"result\":{\"rows\":${std.json.encode(har.rows)},\"mode\":${std.json.encode(har.mode)},\"dropped\":${har.dropped}}}"
+    }
+    if m=="Retina.harCommit" { har = Har {}; return ok }
+    "{}"
+}
+
+priv fn har_two(n: i64) -> str {
+    if n<10 { "0$n" } else { "$n" }
+}
+
+priv fn har_date(ms: i64) -> str {
+    let date = std.time.format_date(std.time.utc(std.time.Timestamp { ns: ms*1000000 }).date)
+    let s = ms/1000
+    "${date}T${har_two(s/3600%24)}:${har_two(s/60%60)}:${har_two(s%60)}.${ms/100%10}${har_two(ms%100)}Z"
+}
+
+priv fn har_entry(row: HarRow, extra: str) -> str {
+    let finish = std.num.max(row.end,row.headers)
+    let elapsed = std.num.max(0.0,(finish-row.start)*1000.0)
+    let wait = if row.headers>0.0 { std.num.clamp((row.headers-row.start)*1000.0,0.0,elapsed) } else { elapsed }
+    let receive = elapsed-wait
+    let version = match row.protocol {
+        "http/1.1" => "\"HTTP/1.1\"",
+        "http/1.0" => "\"HTTP/1.0\"",
+        "h2" => "\"HTTP/2\"",
+        "h3" => "\"HTTP/3\"",
+        _ => std.json.encode(row.protocol),
+    }
+    let mime = std.json.encode(row.mime)
+    let response_headers = if row.mime.is_empty() { "[]" } else { "[{\"name\":\"Content-Type\",\"value\":$mime}]" }
+    let note = if row.failed { "Failed" } else if !row.complete && row.redirect.is_empty() { "Incomplete" } else { "" }
+    let data = "{\"startedDateTime\":\"${har_date(row.wall)}\",\"time\":${std.json.encode(elapsed)},"
+    data.push("\"request\":{\"method\":${std.json.encode(row.method)},\"url\":${std.json.encode(row.url)},\"httpVersion\":$version,\"cookies\":[],\"headers\":[],\"queryString\":[],\"headersSize\":-1,\"bodySize\":-1},")
+    data.push("\"response\":{\"status\":${row.status},\"statusText\":\"$note\",\"httpVersion\":$version,\"cookies\":[],\"headers\":$response_headers,\"content\":{\"size\":${row.size},\"mimeType\":$mime$extra},\"redirectURL\":${std.json.encode(row.redirect)},\"headersSize\":-1,\"bodySize\":-1,\"_transferSize\":${row.transfer}},")
+    data.push("\"cache\":{},\"timings\":{\"send\":0,\"wait\":${std.json.encode(wait)},\"receive\":${std.json.encode(receive)}}}")
+    data
+}
+
+priv fn har_content(port: u16,id: str,row: HarRow,mode: str) -> str needs { std.sys.Poll,std.sys.Unix,std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock } fails { std.sys.IoError } {
+    if mode=="none" || !row.complete || row.size<=0 || row.size>2097152 { return "" }
+    let textual = row.mime.starts_with("text/") || row.mime.contains("json") || row.mime.contains("javascript") || row.mime.contains("xml")
+    if mode=="text" && !textual { return "" }
+    let response = state_rpc(port,id,"Network.getResponseBody","{\"requestId\":${std.json.encode(row.key)}}")?
+    let data = std.json.Value.parse(response) ?? return ""
+    let body = data.get("body") ?? return ""
+    let encoded = data.get("base64Encoded") ?? return ""
+    let suffix = if encoded.as_bool() ?? false { ",\"encoding\":\"base64\"" } else { "" }
+    ",\"text\":${body.encode()}$suffix"
+}
+
+priv fn har_command(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll,std.sys.Unix,std.sys.Env,std.sys.Net,std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
+    if a.len()>=3 && a[2]=="start" {
+        let mode = "none"
+        if a.len()==5 && a[3]=="--content" { mode=a[4].clone() }
+        else if a.len()!=3 { return error("expected network har start [--content text|all|none]") }
+        if mode!="none" && mode!="all" && mode!="text" { return error("invalid HAR content mode") }
+        if state_rpc(port,id,"Retina.harStart","{\"mode\":\"$mode\"}")?.is_empty() { return error("HAR recording already active") }
+        std.sys.Stdio.write_out("HAR recording started\n")?
+        return 0
+    }
+    if a.len()<3 || a[2]!="stop" { return error("expected network har start|stop [path]") }
+    let path = if a.len()==5 && a[3]=="--" { a[4].clone() }
+        else if a.len()==4 && !a[3].starts_with("--") { a[3].clone() }
+        else if a.len()==3 { "network.har" }
+        else { return error("expected network har stop [path]") }
+    if path.is_empty() || std.sys.Fs.exists(path)? { return error("expected a fresh HAR path") }
+    let raw = state_rpc(port,id,"Retina.harStop","{}")?
+    let reply = std.json.Doc.parse(raw) ?? return error("no HAR recording")
+    let data = reply.root().get("rows") ?? return error("missing recording")
+    let rows = std.json.decode<Vec<HarRow>>(data.encode()) ?? return error("invalid HAR entries")
+    let mode = state_field(reply.root(),"mode")
+    let dropped = reply.root().get("dropped") ?? return error("missing HAR count")
+    let out = r#"{"log":{"version":"1.2","creator":{"name":"Retina","version":"0.1.0"},"comment":"Headers, cookies, URL query strings and request bodies omitted. Timings use CDP event timestamps.","entries":["#
+    let used: u64 = 0
+    for i in 0..rows.len() {
+        if i>0 { out.push(",") }
+        let extra = ""
+        if used<16777216 {
+            extra=har_content(port,id,rows[i],mode)?
+            if extra.len()+used>16777216 { extra="" }
+            used+=extra.len()
+        }
+        out.push(har_entry(rows[i],extra))
+    }
+    out.push("],\"_dropped\":${dropped.encode()}}}\n")
+    let fd=std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.CreateNew,384)?
+    std.sys.Fs.write_all(fd,out) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close(move fd) ?? ()
+            std.sys.Fs.remove(path) ?? ()
+            return error("cannot write HAR, retry stop")
+        }
+    }
+    std.sys.Fs.close(move fd)?
+    if state_rpc(port,id,"Retina.harCommit","{}")?.is_empty() { return error("HAR saved but could not clear recording") }
+    std.sys.Stdio.write_out("$path\n")?
+    0
+}
+
+test "HAR strips URL credentials and parameters" {
+    assert har_url("https://name:pw@example.org/path?q=private#secret")=="https://example.org/path"
+    assert har_url("data:text/plain,secret").is_empty()
+    assert har_date(1234)=="1970-01-01T00:00:01.234Z"
+}
