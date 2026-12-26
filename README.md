@@ -6,7 +6,7 @@ A browser CLI for agents written in Blood. Turn a page into a compact list of co
 
 [Watch with sound · 40 seconds · 1080p](https://raw.githubusercontent.com/isaacadams/retina/main/docs/demo.mp4) · [Made with Bloodshot](docs/bloodshot/) · [Transcript](docs/demo.vtt) · [Regression replay](benchmarks/REGRESSION.md) · [Checkout comparison](benchmarks/CHECKOUT.md) · [Agent evaluation](benchmarks/ENFORCEMENT.md)
 
-Qwen selects the checkout controls from a Retina snapshot. The test catches a $90 charge that should be $80. [Replay the saved check](benchmarks/REGRESSION.md#reproduce) on both builds without calling a model.
+Qwen uses Retina to reproduce a checkout bug, edits the pricing calculation and verifies the $80 total in Chromium. [Inspect the patch](benchmarks/repair/fix.diff) or [replay the saved test](benchmarks/REGRESSION.md#reproduce) with the model offline.
 
 ## Try it on Linux
 

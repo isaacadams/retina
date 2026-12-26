@@ -1,4 +1,5 @@
 """Replay the recorded decision without starting a browser or an LLM."""
+import difflib
 import json
 import unittest
 from pathlib import Path
@@ -18,6 +19,22 @@ class RecordedDecision(unittest.TestCase):
         self.assertEqual(bind(changed, plan), [['fill', '@e9', 'SAVE20'], ['click', '@e10']])
         with self.assertRaises(KeyError):
             bind('- textbox "Code" [ref=e9]', plan)
+
+    def test_patch_matches_recorded_model_output(self):
+        root = Path(__file__).parent / 'repair'
+        before = (root / 'before.js').read_text()
+        after = (root / 'pricing.js').read_text()
+        diagnosis = json.loads((root / 'diagnosis.json').read_text())
+        edit = json.loads((root / 'edit.json').read_text())
+        self.assertIn(before, diagnosis['prompt'])
+        removed = [line for line in before.splitlines() if line not in after.splitlines()]
+        self.assertEqual(len(removed), 1)
+        original = removed[0].strip()
+        self.assertIn(original, diagnosis['answer'])
+        self.assertEqual(before.replace(original, edit['answer']), after)
+        diff = difflib.unified_diff(before.splitlines(True), after.splitlines(True),
+                                    'a/pricing.js', 'b/pricing.js', n=1)
+        self.assertEqual(''.join(diff), (root / 'fix.diff').read_text())
 
     def test_wrong_controls_and_unexpected_actions(self):
         snapshot = '- button "Apply" [ref=e1]\n- textbox "Code" [ref=e2]'

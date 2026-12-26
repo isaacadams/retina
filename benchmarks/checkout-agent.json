@@ -1,12 +1,12 @@
 {
-  "prompt": "Apply SAVE20 at checkout using the correct field and button. Return field ref then button ref.\n- textbox \"Code\" [ref=e7]\n- button \"Apply\" [ref=e8]",
+  "prompt": "Apply SAVE20 at checkout using the correct field and button. Return field ref then button ref.\n- textbox \"Code\" [ref=e11]\n- button \"Apply\" [ref=e12]",
   "grammar": "root ::= ref \" \" ref\nref ::= \"@e\" [0-9]+",
-  "answer": "@e7 @e8",
+  "answer": "@e11 @e12",
   "model": "Qwen3VL-2B-Instruct-Q4_K_M.gguf",
   "usage": {
-    "completion_tokens": 8,
-    "prompt_tokens": 48,
-    "total_tokens": 56,
+    "completion_tokens": 10,
+    "prompt_tokens": 50,
+    "total_tokens": 60,
     "prompt_tokens_details": {
       "cached_tokens": 0
     }

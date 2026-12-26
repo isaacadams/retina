@@ -1,0 +1,14 @@
+{
+  "prompt": "Fix pricing.js. Retina tested a $100 cart with SAVE20 ($20 off). The page displayed $90, expected $80. Find the faulty line and correct it for all cart prices and discounts. Return the line number, a colon and the corrected return statement only.\n1: function discount(code) {\n2:   return code === \"SAVE20\" ? 20 : 0;\n3: }\n4: \n5: function total(price, savings) {\n6:   return price - savings / 2;\n7: }",
+  "grammar": "root ::= [1-9] [0-9]? \": return \" [a-zA-Z0-9 +*/()?=:<>!\"-]+ \";\"",
+  "answer": "3: return price - discount(savings) / 2;",
+  "model": "Qwen3VL-2B-Instruct-Q4_K_M.gguf",
+  "usage": {
+    "completion_tokens": 14,
+    "prompt_tokens": 125,
+    "total_tokens": 139,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    }
+  }
+}

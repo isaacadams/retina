@@ -29,9 +29,11 @@ class Builds(Shop):
     def do_GET(self):
         if self.path not in ('/bug.html','/fixed.html'):
             return super().do_GET()
-        body = (Path(__file__).resolve().parents[1]/'examples/checkout/index.html').read_bytes()
-        if self.path == '/bug.html':
-            body = body.replace(b"'$80'", b"'$90'")
+        root = Path(__file__).with_name('repair')
+        source = 'before.js' if self.path == '/bug.html' else 'pricing.js'
+        body = (root/'index.html').read_bytes().replace(
+            b'<script src="pricing.js"></script>',
+            b'<script>'+ (root/source).read_bytes() + b'</script>')
         self.send_response(200)
         self.send_header('Cache-Control','no-store')
         self.send_header('Content-Type','text/html; charset=utf-8')

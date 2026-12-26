@@ -1,0 +1,14 @@
+{
+  "prompt": "Debug this JavaScript checkout. Retina shows the right coupon amount ($20 off) but the wrong total ($90 for a $100 item instead of $80). SAVE20 is a flat $20 coupon. Which line causes this discrepancy? Explain the error briefly, then give the corrected line of JavaScript. Do not hardcode the price.\nfunction discount(code) {\n  return code === \"SAVE20\" ? 20 : 0;\n}\n\nfunction total(price, savings) {\n  return price - savings / 2;\n}\n\nYour diagnosis:\nThe discrepancy in the checkout is caused by **the incorrect calculation of the total price** in the `total` function.\n\n### Error Explanation:\n- The `discount` function correctly returns `20` when the code is `\"SAVE20\"`, which is correct.\n- However, in the `total` function, the formula is:  \n  ```js\n  return price - savings / 2;\n  ```\n  This means the savings amount is **divided by 2** (i.e., half of the savings), which is **not** the intended behavior.\n\nIn this case:\n- The price is $100\n- The savings is $20\n- The calculation would be:  \n  `100 - (20 / 2) = 100 - 10 = 90`  \n  But the expected total is $80, so the **error is in the formula**.\n\nWait \u2014 this is a **critical mistake** in the logic. The problem says the **total is $90** for a $100 item, but it should be **$80**. That means the **savings should be $20**, not $10.\n\nSo the **issue is that the `total` function is using `savings / 2`**, which is **incorrect**.\n\nBut let's recheck:  \n- The **coupon is $20 off**, so the **savings is $20**.\n- The **total should be $100 - $20 = $80**.\n- But the function is doing: `price - savings / 2` \u2192 `100 - 10 = 90` \u2192 **wrong**.\n\nSo the **error is in the `total` function** \u2014 it's **using `savings / 2`\nNow write just the corrected JavaScript return statement for the faulty function.",
+  "grammar": "root ::= \"return \" [a-zA-Z0-9 +*/()-]+ \";\"",
+  "answer": "return price - savings / 2;",
+  "model": "Qwen3VL-2B-Instruct-Q4_K_M.gguf",
+  "usage": {
+    "completion_tokens": 10,
+    "prompt_tokens": 522,
+    "total_tokens": 532,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    }
+  }
+}

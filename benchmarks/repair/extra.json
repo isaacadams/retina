@@ -1,0 +1,26 @@
+[
+  {
+    "price": 150,
+    "code": "SAVE20",
+    "expected": 130,
+    "actual": "$130"
+  },
+  {
+    "price": 65,
+    "code": "SAVE20",
+    "expected": 45,
+    "actual": "$45"
+  },
+  {
+    "price": 100,
+    "code": "BAD",
+    "expected": 100,
+    "actual": "$100"
+  },
+  {
+    "price": 150,
+    "code": "BAD",
+    "expected": 150,
+    "actual": "$150"
+  }
+]

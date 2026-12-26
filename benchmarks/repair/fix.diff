@@ -1,0 +1,7 @@
+--- a/pricing.js
++++ b/pricing.js
+@@ -5,3 +5,3 @@
+ function total(price, savings) {
+-  return price - savings / 2;
++  return price - savings;
+ }

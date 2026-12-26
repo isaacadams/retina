@@ -2,26 +2,29 @@ WEBVTT
 
 00:00.000 --> 00:04.000
 Your AI says it’s fixed. Prove it.
-A browser test with Retina.
+Qwen × Retina
 
-00:04.000 --> 00:10.750
-Retina reads the Chromium page.
-Qwen picks the Code field and Apply button.
+00:04.000 --> 00:07.000
+Qwen picks the field and button
+from Retina’s Chromium snapshot.
 
-00:10.750 --> 00:13.000
-Retina enters SAVE20 and clicks Apply.
-The page says $20 off.
+00:07.000 --> 00:11.000
+SAVE20 claims $20 off, but the checkout
+charges $90. The check fails.
+
+00:11.000 --> 00:13.000
+Qwen reads the pricing code.
 
 00:13.000 --> 00:16.000
-The total is $90. Expected $80.
-The test catches the bug.
+The calculation halves the savings.
+Qwen removes the division by two.
 
-00:16.000 --> 00:19.750
-Load the patched checkout.
-Run the saved check with fresh references.
+00:16.000 --> 00:20.000
+Reload the same checkout.
+Qwen selects the controls again.
 
-00:19.750 --> 00:22.000
-The total is $80. The patch passes.
+00:20.000 --> 00:22.000
+The total is $80. The fix passes.
 
 00:22.000 --> 00:25.750
 The model is offline.
@@ -31,12 +34,12 @@ Replay discount.json in Chromium.
 $80 again. The replay passes.
 
 00:28.000 --> 00:32.000
-Both caught every bug. Median times for
-broken and fixed builds follow.
+Both tools caught the bug every time.
+Median replay times on local Chromium.
 
 00:32.000 --> 00:36.000
-Retina took 140 and 135 milliseconds.
-agent-browser took 244 and 248. No AI calls.
+Both tools returned 40 correct verdicts
+without calling a model.
 
 00:36.000 --> 00:40.000
 Retina · Script the clicks. See the proof.

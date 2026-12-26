@@ -1,0 +1,14 @@
+{
+  "prompt": "Debug this JavaScript checkout. Retina shows the right coupon amount ($20 off) but the wrong total ($90 for a $100 item instead of $80). SAVE20 is a flat $20 coupon. Which line causes this discrepancy? Explain the error briefly, then give the corrected line of JavaScript. Do not hardcode the price.\nfunction discount(code) {\n  return code === \"SAVE20\" ? 20 : 0;\n}\n\nfunction total(price, savings) {\n  return price - savings / 2;\n}\n\nYour diagnosis:\nThe discrepancy in the checkout is caused by **the incorrect calculation of the total price** in the `total` function.\n\n### Error Explanation:\n- The `discount` function correctly returns `20` when the code is `\"SAVE20\"`, which is correct.\n- However, in the `total` function, the formula is:  \n  ```js\n  return price - savings / 2;\n  ```\n  This means the savings amount is **divided by 2** (i.e., half of the savings), which is **not** the intended behavior.\n\n\nYour previous response repeated the faulty expression unchanged. Rewrite the faulty return statement to apply the entire discount, using variables. Output corrected code only.",
+  "grammar": "root ::= \"return \" [a-zA-Z0-9 +*/()-]+ \";\"",
+  "answer": "return price - (savings * 20) / 2;",
+  "model": "Qwen3VL-2B-Instruct-Q4_K_M.gguf",
+  "usage": {
+    "completion_tokens": 16,
+    "prompt_tokens": 269,
+    "total_tokens": 285,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    }
+  }
+}
