@@ -1,0 +1,34 @@
+namespace retina
+
+test "enforcement compares explicit amounts including boundary values" {
+    assert enforcement_reason("before 9am","8:59 am").is_empty()
+    assert enforcement_reason("before 9am","9am")=="conflict"
+    assert enforcement_reason("after 12pm","12:01pm").is_empty()
+    assert enforcement_reason("at most $30","Ticket $30").is_empty()
+    assert enforcement_reason("under $30","Ticket $30")=="conflict"
+    assert enforcement_reason("carries 900kg","Van 900 kg").is_empty()
+    assert enforcement_reason("at least 16GB","8GB laptop $2")=="conflict"
+}
+
+test "enforcement requires clear evidence only for supported rules" {
+    for name in ["","9:60am","8am 11am","8am 13pm","not 8am","8am?","7 to 8am","before 9am","Unknown"] {
+        assert enforcement_reason("arrive before 9am",name)=="ambiguous"
+    }
+    assert enforcement_reason("at least 2kg","6lb")=="ambiguous"
+    assert enforcement_reason("at least 2kg","1.5kg")=="ambiguous"
+    assert enforcement_reason("use a blue van","Van 800kg").is_empty()
+    assert enforcement_reason("after 9am or before 5pm","8am").is_empty()
+}
+
+test "enforcement distinguishes absent, conflicting and positive availability" {
+    let goal = "Select an available ticket"
+    for name in ["available", "In stock"] { assert enforcement_reason(goal,name).is_empty() }
+    for name in ["unavailable","sold-out","Out of stock"] { assert enforcement_reason(goal,name)=="conflict" }
+    for name in ["Ticket","not available","isn’t available","available but sold out","not sold out","Available?"] {
+        assert enforcement_reason(goal,name)=="ambiguous"
+    }
+    assert enforcement_reason("available ticket under $10","$20")=="conflict"
+    assert enforcement_reason("available ticket under $10","Sold out")=="conflict"
+    assert enforcement_reason("available ticket under $10","$8")=="ambiguous"
+    assert enforcement_reason("available ticket under $10","$8 in stock").is_empty()
+}

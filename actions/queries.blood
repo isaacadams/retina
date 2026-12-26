@@ -46,5 +46,5 @@ priv fn act_get(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.
             js.push("const e=one(els);return ':'+($expr)})()")
         }
     }
-    act_js(port,id,js,true,selectors)?
+    act_js(port,id,js,true,selectors,false)?
 }

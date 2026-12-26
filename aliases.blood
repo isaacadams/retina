@@ -12,6 +12,7 @@ priv fn active_alias_revision(store: RefStore) -> u64 {
 priv fn retire_aliases(mut store: RefStore) {
     store.alias_revision = 0
     store.alias_nodes = []
+    store.guards = ""
 }
 
 priv fn register_aliases(mut store: RefStore, context: u64, move nodes: Vec<RefBinding>) -> u64 {
@@ -81,9 +82,28 @@ priv fn alias_operands(args: Vec<str>, revision: u64, count: u64) -> Vec<str> {
     output
 }
 
-priv fn alias_command(port: u16,id: str,rev: u64,args: Vec<str>) -> Vec<str> needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+priv fn alias_command(port: u16,id: str,rev: u64,args: Vec<str>,review:bool) -> Vec<str> needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     if rev == 0 || rev >= ALIAS_BASE { return [] }
     let raw = cdp(port,id,"Retina.refs","{\"aliasRevision\":$rev}")?
-    let count = std.num.parse_u64(raw.trim()) ?? return []
-    alias_operands(args,rev,count)
+    let parts = raw.trim().split("|")
+    if parts.is_empty() { return [] }
+    let count = std.num.parse_u64(parts[0]) ?? return []
+    let mapped = alias_operands(args,rev,count)
+    if mapped.is_empty() { return [] }
+    if parts.len()==1 && !review { return mapped }
+    if parts.len()!=2 || parts[1].len()!=count { return [] }
+    let ambiguous = false
+    // Only selector operands are rewritten. Literal fill values never count.
+    for i in 1..mapped.len() {
+        if args[i] == mapped[i] { continue }
+        let number = std.num.parse_u64(mapped[i][2..mapped[i].len()]) ?? return []
+        let slot = (number-ALIAS_BASE)%ALIAS_WIDTH
+        if slot==0 || slot>count { return [] }
+        let code = parts[1].byte(slot-1)
+        if code==50 { return ["conflict"] }
+        if code==49 { ambiguous = true }
+    }
+    if ambiguous && !review { return ["ambiguous"] }
+    if review && (!ambiguous || args[0]=="drag" || args[0]=="get" || args[0]=="is" || args[0]=="frame" || args[0]=="wait") { return [] }
+    mapped
 }

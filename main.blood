@@ -3,7 +3,7 @@ namespace retina
 priv const HELP: str = """
 retina [--session NAME | --cdp PORT] [--json] COMMAND ...
 Browser: open URL, read [URL], reload, back, forward, pushstate URL, tab, window new, close
-Agents: observe [--adaptive [--goal TEXT [--constraints]] [--budget CHARS]] [-i] [-s SELECTOR] [--since REV], at REV click @e1, snapshot [-i] [-c] [-d N] [-s SELECTOR], diff snapshot|screenshot|url, batch, mcp
+Agents: observe [--adaptive [--goal TEXT [--constraints | --enforce]] [--budget CHARS]] [-i] [-s SELECTOR] [--since REV], at REV [--allow-ambiguous] click @e1, snapshot [-i] [-c] [-d N] [-s SELECTOR], diff snapshot|screenshot|url, batch, mcp
 Actions: click, dblclick, tap, hover, fill, type, press, keyboard, check, uncheck, select,
          upload, download, focus, drag, scroll, scrollintoview, mouse, frame, dialog
 Inspect: get, is, find, wait, eval, highlight, screenshot [PATH], pdf PATH
@@ -76,9 +76,14 @@ priv fn dispatch(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.
         if a.len() < 4 { return error("expected at REV ACTION @ref") }
         let rev = std.num.parse_u64(a[1]) ?? return error("invalid revision")
         let args: Vec<str> = []
-        for i in 2..a.len() { args.push(a[i].clone()) }
-        let mapped = alias_command(port,id,rev,args)?
+        let review = a[2]=="--allow-ambiguous"
+        let start:u64 = if review { 3 } else { 2 }
+        for i in start..a.len() { args.push(a[i].clone()) }
+        let mapped = alias_command(port,id,rev,args,review)?
         if mapped.is_empty() { return error("invalid action or expired observation, observe again") }
+        if mapped[0]=="conflict" { return error("constraint conflict: action blocked") }
+        if mapped[0]=="ambiguous" { return error("ambiguous evidence: review before using --allow-ambiguous") }
+        if review { return act_interact(port,id,mapped,true)? }
         let status = actions(port,id,mapped)?
         if status == 126 { return error("unsupported observation action") }
         return status
@@ -105,7 +110,7 @@ priv fn dispatch(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.
 
 priv fn cli() -> u8 needs { std.sys.Poll, std.sys.Env, std.sys.Unix, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let args = std.os.args()
-    if !args.is_empty() && args[0] == "--version" { std.sys.Stdio.write_out("retina 0.6.0\n")?; return 0 }
+    if !args.is_empty() && args[0] == "--version" { std.sys.Stdio.write_out("retina 0.7.0\n")?; return 0 }
     if !args.is_empty() && args[0] == "mcp" { return mcp()? }
     if args.is_empty() || args[0] == "--help" || args[0] == "help" { std.sys.Stdio.write_out(HELP)?; return 0 }
     wrapped(args)?

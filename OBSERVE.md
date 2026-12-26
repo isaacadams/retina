@@ -1,4 +1,4 @@
-# Incremental observations in Retina 0.6
+# Incremental observations in Retina 0.7
 
 An observation gives an agent a numbered view of a page. The daemon keeps one bounded baseline per tab. A client can request the next view as a set of exact edits and act on a short reference from that view.
 
@@ -72,6 +72,39 @@ The Blood parser checks accessible control names using a small English grammar.
 | `available` | Flags explicit `sold out`, `unavailable` or `out of stock` |
 
 Use whole numbers in dollars, kg, GB, TB, min or seats. Units must match. No conversions, decimal prices, time zones, ranking, free-form reasoning or automatic task decomposition. Names over 1,024 bytes are skipped. Multiple same-unit readings, negations and common ranges can cause the parser to abstain. Unusual punctuation, compound goals, dates and ambiguous language can still produce misses or false warnings. Page labels are untrusted. A page can imitate hint text. Never use text annotations to authorize an action.
+
+## Deterministic enforcement
+
+Use `--enforce` for a single step with a supported numerical, time or availability requirement. Use `--constraints` for advisory hints. The two modes are mutually exclusive. Restart older sessions when upgrading. The CLI rejects a guarded response without confirmation from the daemon.
+
+```sh
+./retina observe -i --adaptive --enforce --goal "Choose a van that carries 900kg" --json
+```
+
+Suppose revision 7 has the following canonical snapshot.
+
+```text
+- button "800kg van" [ref=e1]
+- button "Capacity pending" [ref=e2]
+- button "950kg van" [ref=e3]
+```
+
+The model sees only the last row in `data.context`. The controller gets `data.enforcement` with `{"blocked":["e1"],"review":["e2"]}`. Keep both sets, the canonical view and the revision with the same private session.
+
+| Action | Outcome |
+|---|---|
+| `retina at 7 click @e1` | Refused. Even an override cannot authorize a classified conflict. |
+| `retina at 7 click @e2` | Refused until the controller explicitly allows ambiguity. |
+| `retina at 7 --allow-ambiguous click @e2` | Permitted for this invocation after the controller independently verifies the missing fact. |
+| `retina at 7 click @e3` | Eligible. The usual freshness and actionability checks still apply. |
+
+MCP clients set `adaptive: true`, `enforce: true` and `goal` on `agent_browser_observe`. For a reviewed action only, set `allowAmbiguous: true` on `agent_browser_at`. The override applies to a single ambiguous target. It cannot authorize stale refs, an ordinary eligible ref, a multi-target drag, or subsequent calls. It never changes the stored policy. Keep override decisions under the caller's control. If no eligible option remains, inspect the canonical view, clarify the goal or stop. Never retry a consequential action automatically.
+
+### Limits and trust boundary
+
+- Enforcement uses the [hint grammar](#constraint-hints) and the accessible name at observation time. A missing reading, mismatched unit, multiple comparable readings or unclear evidence can require review. Availability requires explicit positive evidence such as “available” or “in stock”. A goal with no recognized rule returns an error. A partially understood goal enforces only the recognized part. “Cheapest”, “earliest”, permissions, identity and other requirements still need independent verification.
+- Filtering happens before adaptive selection. Selection counts cover the remaining candidates. The full snapshot and patches keep their original numbering. Read both enforcement lists on **every** revision, including `unchanged`. An excluded row can still appear in the canonical snapshot. Actions use the stored bindings, never label text parsed from model output. The daemon rechecks policy at binding lookup and the CLI verifies the live node identity, role and name.
+- The guard covers revision-bound target refs. It also restricts queries through those refs. It does not inspect literal fill values or select values, validate claims made by the page, make browser actions atomic, or control CSS selectors, scripts, keyboard input, independent snapshots and new observations. This feature is a workflow guard. A controller that requires enforcement must restrict the agent to the guarded view and approved action interface. Do not give it unrestricted CLI, MCP or CDP access.
 
 ## Interface
 

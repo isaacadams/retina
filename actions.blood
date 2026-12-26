@@ -16,7 +16,7 @@ priv fn actions(port: u16,id: str,a: Vec<str>) -> u8 needs { std.sys.Poll, std.s
             js=std.text.from_utf8(b) ?? return error("expected UTF-8")
         } else if a.len()==2 { js=a[1].clone() }
         else { return error("expected script") }
-        return act_js(port,id,"(async()=>{const v=await (0,eval)(${std.json.encode(js)});return ':'+(typeof v==='object'&&v!==null?JSON.stringify(v):String(v))})()",true,[])?
+        return act_js(port,id,"(async()=>{const v=await (0,eval)(${std.json.encode(js)});return ':'+(typeof v==='object'&&v!==null?JSON.stringify(v):String(v))})()",true,[],false)?
     }
-    act_interact(port,id,a)?
+    act_interact(port,id,a,false)?
 }

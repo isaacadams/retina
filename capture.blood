@@ -32,7 +32,7 @@ priv struct ShotClip {
 priv fn append_clip(port: u16, id: str, full: bool, selector: str, mut params: str) -> bool needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     if full || !selector.is_empty() {
         let s = std.json.encode(selector)
-        let obj = if is_ref(selector) { resolve_ref(port,id,selector)? }
+        let obj = if is_ref(selector) { resolve_ref(port,id,selector,false)? }
             else { act_object(port,id,"$s?document.querySelector($s):document.documentElement")? }
         if obj.is_empty() { return false }
         defer { let _ = cdp(port,id,"Runtime.releaseObject","{\"objectId\":${std.json.encode(obj)}}") ?? "" }

@@ -6,7 +6,7 @@ temp=$(mktemp -d)
 python3 -m http.server 18381 --bind 127.0.0.1 --directory tests >/dev/null 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || true; rm -f "$temp/"*; rmdir "$temp"' EXIT
-sleep 0.5
+python3 tests/wait_fixture.py 18381
 kill -0 "$server"
 ./retina open http://127.0.0.1:18381/capture.html
 ./retina wait --text Checkout

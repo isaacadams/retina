@@ -1,0 +1,108 @@
+namespace retina
+
+// A missing hint is not evidence of a match. In enforcement mode, require
+// an explicit positive reading for every supported part of the current goal.
+priv fn enforcement_stock(words:Vec<str>) -> str {
+    let positive = false
+    let negative = false
+    for i in 0..words.len() {
+        let word = words[i]
+        if word=="available" || (i>0 && words[i-1]=="in" && word=="stock") { positive = true }
+        if word=="unavailable" || (i>0 && words[i-1]=="sold" && word=="out") { negative = true }
+        if i>=2 && words[i-2]=="out" && words[i-1]=="of" && word=="stock" { negative = true }
+    }
+    if positive == negative { return "ambiguous" }
+    if negative { return "conflict" }
+    ""
+}
+
+priv fn enforcement_quantity(rule:Bound, words:Vec<str>) -> str {
+    let found = false
+    let value:u64 = 0
+    for i in 0..words.len() {
+        let q = quantity(words,i)
+        if q.unit == rule.unit {
+            if found { return "ambiguous" }
+            if i>0 && (words[i-1]=="to" || words[i-1]=="from" || words[i-1]=="-" || words[i-1]=="–") { return "ambiguous" }
+            value = q.value
+            found = true
+            continue
+        }
+        // A second, malformed reading must not make the valid one decisive.
+        let token = words[i]
+        let numeric = false
+        for c in token.chars() {
+            if c>=48 && c<=57 { numeric = true }
+        }
+        if rule.unit=="$" && token.contains("$") { return "ambiguous" }
+        if numeric && rule.unit=="clock" && (token.contains("am") || token.contains("pm")) { return "ambiguous" }
+        if numeric && token.contains(rule.unit) { return "ambiguous" }
+    }
+    if !found { return "ambiguous" }
+    let pass = match rule.op {
+        "<" => value < rule.value,
+        ">" => value > rule.value,
+        "<=" => value <= rule.value,
+        ">=" => value >= rule.value,
+        _ => false,
+    }
+    if pass { return "" }
+    "conflict"
+}
+
+// Use only the accessible name, never rendered rows or page-authored hints.
+// A known conflict wins over missing evidence for a different requirement.
+priv fn enforcement_check(rule:Bound, name:str) -> str {
+    if rule.op.is_empty() && !rule.stock { return "" }
+    if name.is_empty() || name.len()>1024 { return "ambiguous" }
+    let words = context_words(name)
+    for token in ["not","no","never","except","or","without","possibly","maybe","unknown","pending","estimated","approx","approximately","about","between","under","over","least","most","before","after","until","soon","unconfirmed"] {
+        if words.contains(token) { return "ambiguous" }
+    }
+    let lower = std.text.lower(name)
+    if lower.contains("n't") || lower.contains("n’t") { return "ambiguous" }
+    if name.contains("?") || name.contains("<") || name.contains(">") || name.contains("~") { return "ambiguous" }
+    let stock = if rule.stock { enforcement_stock(words) } else { "" }
+    let amount = if rule.op.is_empty() { "" } else { enforcement_quantity(rule,bound_words(name)) }
+    if stock=="conflict" || amount=="conflict" { return "conflict" }
+    if stock=="ambiguous" || amount=="ambiguous" { return "ambiguous" }
+    ""
+}
+
+priv fn enforcement_reason(goal:str, name:str) -> str {
+    enforcement_check(goal_bound(goal),name)
+}
+
+// Derive both the model projection and the daemon policy from the exact
+// bindings registered for this revision. Never parse references out of text.
+priv fn enforce_context(mut store:RefStore, rows:Vec<ContextRow>, goal:str, budget:u64) -> str {
+    let rule = goal_bound(goal)
+    let eligible:Vec<ContextRow> = []
+    let blocked:Vec<str> = []
+    let review:Vec<str> = []
+    let codes = ""
+    for row in rows {
+        if !row.action {
+            eligible.push(row.clone())
+            continue
+        }
+        let slot = codes.len()
+        if slot >= store.alias_nodes.len() { retire_aliases(mut store); return "" }
+        let reason = enforcement_check(rule,store.alias_nodes[slot].name)
+        let handle = "e${slot+1}"
+        if reason=="conflict" {
+            codes.push("2")
+            blocked.push(handle.clone())
+        } else if reason=="ambiguous" {
+            codes.push("1")
+            review.push(handle.clone())
+        } else {
+            codes.push("0")
+            eligible.push(row.clone())
+        }
+    }
+    if codes.len()!=store.alias_nodes.len() { retire_aliases(mut store); return "" }
+    store.guards = move codes
+    let context = context_json(eligible,goal,budget,"(no eligible controls)")
+    "$context,\"enforcement\":{\"blocked\":${std.json.encode(blocked)},\"review\":${std.json.encode(review)}}"
+}

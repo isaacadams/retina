@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 python3 -m http.server 18272 --bind 127.0.0.1 --directory tests >/dev/null 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || true' EXIT
-sleep 0.5
+python3 tests/wait_fixture.py 18272
 kill -0 "$server"
 ./retina open http://127.0.0.1:18272/
 ./retina wait --text City

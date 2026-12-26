@@ -26,7 +26,7 @@ The reference is the [0.45.1 CLI](https://www.npmjs.com/package/agent-browser/v/
 
 ## Differences that affect migration
 
-| Upstream behavior or option | Retina 0.6.0 |
+| Upstream behavior or option | Retina 0.7.0 |
 |---|---|
 | `open` without a URL | Opens about:blank. |
 | Stable references across session snapshots | Daemon-backed backend node IDs, scoped to the current target and frame. A scoped snapshot currently selects the first matching root. |

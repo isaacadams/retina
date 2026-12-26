@@ -73,12 +73,14 @@ DELTAS = ("upstream-delta", "observe")
 
 
 class Challenge(Page):
+    cases = CASES
+
     def do_GET(self):
         if self.path == "/warm":
             stages, nav = [["Start"]], []
-        elif self.path in {f"/case/{i}" for i in range(len(CASES))}:
+        elif self.path in {f"/case/{i}" for i in range(len(self.cases))}:
             i = int(self.path.split('/')[-1])
-            stages, nav = CASES[i][2], NAV[:(8, 12, 6, 10, 8, 12)[i]]
+            stages, nav = self.cases[i][2], NAV[:(8, 12, 6, 10, 8, 12)[i % 6]]
         else:
             return self.send_error(404)
         # Every visible button is active. Wrong choices advance and leave a failed

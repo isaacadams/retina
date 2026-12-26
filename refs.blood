@@ -12,6 +12,7 @@ priv struct RefBinding {
 priv struct RefStore {
     next: u64 = 1
     alias_revision: u64 = 0
+    guards: str = ""
     alias_nodes: Vec<RefBinding> = []
     context: u64 = 0
     numbers: Map<u64,u64> = Map.new<u64,u64>()
@@ -25,12 +26,20 @@ priv fn refs_cmd(params: std.json.Value, mut store: RefStore, context: u64) -> s
     if (try params.get("aliasRevision")) is .Ok(request) {
         let rev = request.as_u64() ?? return "{}"
         if context != store.context || rev == 0 || rev != active_alias_revision(store) { return "{}" }
+        if !store.guards.is_empty() { return "${store.alias_nodes.len()}|${store.guards}" }
         return "${store.alias_nodes.len()}"
     }
     if (try params.get("number")) is .Ok(key) {
         if context != store.context { return "{}" }
         let n = key.as_u64() ?? return "{}"
         let binding = handle_binding(store,n) ?? return "{}"
+        if n >= ALIAS_BASE && !store.guards.is_empty() {
+            let slot = (n-ALIAS_BASE)%ALIAS_WIDTH
+            if slot == 0 || slot > store.guards.len() { return "{}" }
+            let code = store.guards.byte(slot-1)
+            let review = (params.get("review") ?? params).as_bool() ?? false
+            if code != 48 && !(code == 49 && review) { return "{}" }
+        }
         return "{\"binding\":${std.json.encode(binding)},\"context\":$context}"
     }
     if (try params.get("save")) is .Ok(value) {
@@ -77,11 +86,11 @@ priv fn refs_cmd(params: std.json.Value, mut store: RefStore, context: u64) -> s
 
 // Revalidate role and accessible name before handing out the remote object.
 // The caller releases it after checking connectivity and acting.
-priv fn resolve_ref(port:u16,id:str,selector:str) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+priv fn resolve_ref(port:u16,id:str,selector:str,review:bool) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     if !is_ref(selector) { return "" }
     let offset: u64 = if selector.starts_with("@") { 2 } else { 1 }
     let number = std.num.parse_u64(selector[offset..selector.len()]) ?? return ""
-    let reply = std.json.Value.parse(cdp(port,id,"Retina.refs","{\"number\":$number}")?) ?? return ""
+    let reply = std.json.Value.parse(cdp(port,id,"Retina.refs","{\"number\":$number,\"review\":$review}")?) ?? return ""
     let binding = reply.get("binding") ?? return ""
     let expected = std.json.decode<RefBinding>(binding.encode()) ?? return ""
     let context = reply.get("context") ?? return ""

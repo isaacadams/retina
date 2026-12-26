@@ -153,7 +153,7 @@ priv fn ax_root(port: u16, id: str, opts: AxOptions) -> str needs { std.sys.Poll
     let sel = std.json.encode(opts.selector)
     let obj = ""
     if is_ref(opts.selector) {
-        obj = resolve_ref(port,id,opts.selector)?
+        obj = resolve_ref(port,id,opts.selector,false)?
     } else {
         let expression = if !opts.selector.is_empty() { "document.querySelector($sel)" }
             else { "[...document.querySelectorAll('[aria-modal=true]')].reverse().find(e=>{const r=e.getBoundingClientRect();return r.width&&r.height&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth&&e.checkVisibility({opacityProperty:true,visibilityProperty:true})})||document" }

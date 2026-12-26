@@ -38,6 +38,7 @@ try:
         ("observe", {"adaptive": True, "budget": 63}),
         ("observe", {"goal": "Test"}),
         ("observe", {"adaptive": True, "constraints": True}),
+        ("observe", {"adaptive": True, "enforce": True}),
         ("observe", {"since": 0}),
         ("at", {"revision": 1, "action": "eval", "selector": "@e1"}),
         ("at", {"revision": 1, "action": "click", "selector": "button"}),
@@ -69,6 +70,12 @@ try:
         subprocess.check_call([exe, "eval", "document.body.innerHTML='<button>800kg van</button>';true"])
         flagged = invoke("observe", interactive=True, adaptive=True, constraints=True, goal="at least 900kg")
         assert "[exclude: need >=900kg]" in flagged["structuredContent"]["response"]["data"]["context"]
+        subprocess.check_call([exe, "eval", "document.body.innerHTML='<button>800kg</button><button>Unknown</button>';true"])
+        guarded = invoke("observe", interactive=True, adaptive=True, enforce=True, goal="at least 900kg")["structuredContent"]["response"]["data"]
+        assert guarded["context"] == "(no eligible controls)"
+        for ref, override, fails in [("@e1",True,True),("@e2",False,True),("@e2",True,False),("@e2",False,True)]:
+            result = invoke("at", revision=guarded["revision"], action="click", selector=ref, allowAmbiguous=override)
+            assert result["isError"] == fails, result
         assert "Test" in adaptive["context"] and adaptive["selection"]["budget"] == 256
     print(f"MCP initialization, {len(tools)} schemas, validation and ping passed")
 finally:

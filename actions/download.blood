@@ -28,7 +28,7 @@ priv fn act_download(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std
     let settings="{\"behavior\":\"allow\",\"downloadPath\":${std.json.encode(dir)}}"
     if !act_cdp(port,id,"Page.setDownloadBehavior",settings)? { return error("cannot enable downloads") }
     defer { act_cdp(port,id,"Page.setDownloadBehavior",r#"{"behavior":"default"}"#) ?? false }
-    if click && act_interact(port,id,["click","--",args[0].clone()])?!=0 { return 1 }
+    if click && act_interact(port,id,["click","--",args[0].clone()],false)?!=0 { return 1 }
     let end=std.sys.Clock.now()+timeout*1000000
     while std.sys.Clock.now()<end {
         for item in std.sys.Fs.list(dir)? {

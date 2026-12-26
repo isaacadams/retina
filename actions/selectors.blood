@@ -49,7 +49,7 @@ priv fn is_ref(selector:str) -> bool {
 
 // Only operands that are selectors can be refs. Pass each node as a remote
 // object, keeping the binding local to this invocation (including drag pairs).
-priv fn act_request(port:u16,id:str,js:str,selectors:Vec<str>,by_value:bool,ms:u64) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
+priv fn act_request(port:u16,id:str,js:str,selectors:Vec<str>,by_value:bool,ms:u64,review:bool) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
     let keys:Vec<str>=[]
     let objects:Vec<str>=[]
     defer {
@@ -57,7 +57,7 @@ priv fn act_request(port:u16,id:str,js:str,selectors:Vec<str>,by_value:bool,ms:u
     }
     for selector in selectors {
         if !is_ref(selector) || keys.contains(selector) { continue }
-        let obj=resolve_ref(port,id,selector)?
+        let obj=resolve_ref(port,id,selector,review)?
         if obj.is_empty() { return "" }
         keys.push(selector.clone())
         objects.push("{\"objectId\":${std.json.encode(obj)}}")
@@ -75,8 +75,8 @@ priv fn act_request(port:u16,id:str,js:str,selectors:Vec<str>,by_value:bool,ms:u
     cdp(port,id,"Runtime.callFunctionOn",params)?
 }
 
-priv fn act_eval(port:u16,id:str,js:str,selectors:Vec<str>,ms:u64) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
-    let raw=act_request(port,id,js,selectors,true,ms)?
+priv fn act_eval(port:u16,id:str,js:str,selectors:Vec<str>,ms:u64,review:bool) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
+    let raw=act_request(port,id,js,selectors,true,ms,review)?
     let doc = std.json.Doc.parse(raw) ?? return ""
     let result = doc.root().get("result") ?? return ""
     if result.get("exceptionDetails").is_some() { return "" }
@@ -85,8 +85,8 @@ priv fn act_eval(port:u16,id:str,js:str,selectors:Vec<str>,ms:u64) -> str needs 
     value.as_str() ?? ""
 }
 
-priv fn act_js(port:u16,id:str,script:str,display:bool,selectors:Vec<str>) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
-    let reply = act_eval(port,id,script,selectors,0)?
+priv fn act_js(port:u16,id:str,script:str,display:bool,selectors:Vec<str>,review:bool) -> u8 needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let reply = act_eval(port,id,script,selectors,0,review)?
     if !reply.starts_with(":") { return error("action failed or stale reference, take a new snapshot") }
     if display { std.sys.Stdio.write_out("${reply[1..reply.len()]}\n")? }
     0
@@ -100,7 +100,7 @@ priv fn act_cdp(port:u16,id:str,method:str,params:str) -> bool needs { std.sys.P
 // Keep a reference to the actual DOM node for the duration of a command.
 // The caller releases the remote object even on CDP errors.
 priv fn act_selected_object(port:u16,id:str,script:str,selectors:Vec<str>) -> str needs { std.sys.Poll, std.sys.Unix, std.sys.Env,std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
-    let raw=act_request(port,id,script,selectors,false,0)?
+    let raw=act_request(port,id,script,selectors,false,0,false)?
     let doc=std.json.Value.parse(raw) ?? return ""
     let reply=doc.get("result") ?? return ""
     let obj=reply.get("result") ?? return ""

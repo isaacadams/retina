@@ -71,7 +71,7 @@ priv fn act_wait(port:u16,id:str,a:Vec<str>) -> u8 needs { std.sys.Poll, std.sys
         if key=="--fn" {
             js="(async()=>{let timer;try{const expired=new Promise(resolve=>timer=setTimeout(()=>resolve(false),$ms));return await Promise.race([($cond),expired])?'yes':'no'}finally{clearTimeout(timer)}})()"
         }
-        let result=act_eval(port,id,js,selectors,ms)?
+        let result=act_eval(port,id,js,selectors,ms,false)?
         if std.sys.Clock.now()>=end { break }
         if result.is_empty() { return error("wait evaluation failed or stale reference") }
         if result=="yes" {

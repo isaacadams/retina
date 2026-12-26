@@ -6,8 +6,8 @@ namespace retina
 priv const MCP_TOOLS: str = """
 open|open|Open an HTTP or HTTPS page|url:string!
 read|read|Read article or page text|url:string
-observe|observe|Read a fresh view or a patch since a revision. Use at with this revision to act on short refs|interactive:boolean:-i|compact:boolean:-c|includeUrls:boolean:-u|depth:integer:-d|selector:string:-s|since:integer:--since|adaptive:boolean:--adaptive|goal:string:--goal|budget:integer:--budget|constraints:boolean:--constraints
-at|at|Act on short refs in the specified observation using click, fill, check, uncheck, hover or select|revision:integer!|action:string!|selector:string!|value:string
+observe|observe|Read a fresh view or a patch since a revision. Use at with this revision to act on short refs|interactive:boolean:-i|compact:boolean:-c|includeUrls:boolean:-u|depth:integer:-d|selector:string:-s|since:integer:--since|adaptive:boolean:--adaptive|goal:string:--goal|budget:integer:--budget|constraints:boolean:--constraints|enforce:boolean:--enforce
+at|at|Act on short refs in the specified observation using click, fill, check, uncheck, hover or select|revision:integer!|allowAmbiguous:boolean:--allow-ambiguous|action:string!|selector:string!|value:string
 snapshot|snapshot|Inspect accessibility tree and element references|interactive:boolean:-i|compact:boolean:-c|includeUrls:boolean:-u|depth:integer:-d|selector:string:-s
 click|click|Click a selector or @ref|selector:string!
 dblclick|dblclick|Double click a selector or @ref|selector:string!
@@ -124,14 +124,15 @@ priv fn mcp_argv(name: str, args: std.json.DocNode) -> Vec<str> {
             }
         }
         if matched != args.len() { return [] }
-        if spec[0] == "observe" && argv.contains("--constraints") && !argv.contains("--goal") { return [] }
+        if spec[0] == "observe" && (argv.contains("--constraints") || argv.contains("--enforce")) && !argv.contains("--goal") { return [] }
         if spec[0] == "observe" && (argv.contains("--goal") || argv.contains("--budget")) && !argv.contains("--adaptive") { return [] }
         if spec[0] == "at" {
-            let op = argv[3]
-            if !is_ref(argv[4]) { return [] }
+            let pos:u64 = if argv[3]=="--allow-ambiguous" { 4 } else { 3 }
+            let op = argv[pos]
+            if !is_ref(argv[pos+1]) { return [] }
             if op == "fill" || op == "select" {
-                if argv.len() != 6 { return [] }
-            } else if argv.len() != 5 || (op != "click" && op != "check" && op != "uncheck" && op != "hover") { return [] }
+                if argv.len() != pos+3 { return [] }
+            } else if argv.len() != pos+2 || (op != "click" && op != "check" && op != "uncheck" && op != "hover") { return [] }
         }
         return argv
     }
