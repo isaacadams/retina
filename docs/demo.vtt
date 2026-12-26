@@ -1,33 +1,43 @@
 WEBVTT
 
 00:00.000 --> 00:04.000
-Did the code really work?
-Let your agent check the total.
+Your AI says it’s fixed. Prove it.
+A browser test with Retina.
 
-00:04.000 --> 00:08.000
-Retina reads the controls in Chromium.
-It fills the Code field with SAVE20.
+00:04.000 --> 00:10.750
+Retina reads the Chromium page.
+Qwen picks the Code field and Apply button.
 
-00:08.000 --> 00:12.000
-Retina clicks Apply and reads the total.
-The test passes at $80.
+00:10.750 --> 00:13.000
+Retina enters SAVE20 and clicks Apply.
+The page says $20 off.
 
-00:12.000 --> 00:16.000
-Replay on a fresh page. The references
-change. Retina finds the new controls.
+00:13.000 --> 00:16.000
+The total is $90. Expected $80.
+The test catches the bug.
 
-00:16.000 --> 00:20.000
-Apply the discount and read the total.
-$80 again. Replay passed.
+00:16.000 --> 00:19.750
+Load the patched checkout.
+Run the saved check with fresh references.
 
-00:20.000 --> 00:24.000
-Both tools passed every checkout.
-Median snapshot runs took 143 and 246 ms.
+00:19.750 --> 00:22.000
+The total is $80. The patch passes.
 
-00:24.000 --> 00:28.000
-Neither script calls an AI model.
-Only the demo pauses between commands.
+00:22.000 --> 00:25.750
+The model is offline.
+Replay discount.json in Chromium.
+
+00:25.750 --> 00:28.000
+$80 again. The replay passes.
 
 00:28.000 --> 00:32.000
+Both caught every bug. Median times for
+broken and fixed builds follow.
+
+00:32.000 --> 00:36.000
+Retina took 140 and 135 milliseconds.
+agent-browser took 244 and 248. No AI calls.
+
+00:36.000 --> 00:40.000
 Retina · Script the clicks. See the proof.
 github.com/isaacadams/retina

@@ -1,0 +1,14 @@
+{
+  "actions": [
+    [
+      "fill",
+      "Code",
+      "SAVE20"
+    ],
+    [
+      "click",
+      "Apply"
+    ]
+  ],
+  "expected": "$80"
+}
