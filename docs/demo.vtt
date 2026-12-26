@@ -1,25 +1,33 @@
 WEBVTT
 
 00:00.000 --> 00:04.000
-Same test on every build?
-Save the clicks in a script.
+Did the code really work?
+Let your agent check the total.
 
 00:04.000 --> 00:08.000
-Retina finds the Code field, enters
-SAVE20 and clicks Apply.
+Retina reads the controls in Chromium.
+It fills the Code field with SAVE20.
 
 00:08.000 --> 00:12.000
-$100 becomes $80. Save the screenshot.
-Three checks passed without calling AI.
+Retina clicks Apply and reads the total.
+The test passes at $80.
 
 00:12.000 --> 00:16.000
-Separate AI test. Retina got 43 of 60
-steps right using 5,840 tokens.
+Replay on a fresh page. The references
+change. Retina finds the new controls.
 
 00:16.000 --> 00:20.000
-Scoped agent-browser got 38 right on 7,030.
-Retina finished 2 tasks. Both baselines finished 0.
+Apply the discount and read the total.
+$80 again. Replay passed.
 
 00:20.000 --> 00:24.000
+Both tools passed every checkout.
+Median snapshot runs took 143 and 246 ms.
+
+00:24.000 --> 00:28.000
+Neither script calls an AI model.
+Only the demo pauses between commands.
+
+00:28.000 --> 00:32.000
 Retina · Script the clicks. See the proof.
 github.com/isaacadams/retina
