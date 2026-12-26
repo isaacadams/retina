@@ -6,6 +6,8 @@ A browser CLI for agents written in Blood. Turn a page into a compact list of co
 
 [Watch with sound · 24 seconds · 1080p](https://raw.githubusercontent.com/isaacadams/retina/main/docs/demo.mp4) · [Made with Bloodshot](docs/bloodshot/) · [Transcript](docs/demo.vtt) · [Benchmark results](benchmarks/ENFORCEMENT.md)
 
+[Replay the checkout demo](docs/bloodshot/#replay-the-checkout) to apply a discount, verify the total and save a screenshot on each run without calling a model.
+
 ## Try it on Linux
 
 Retina 0.7.0 is a **partial alternative to agent-browser**. [Compatibility matrix](PARITY.md) · [Engineering review and known issues](AUDIT.md). The CLI, CDP transport, background session process and MCP server are Blood. Chromium runs DOM expressions sent over CDP. No Node, Python, ChromeDriver or curl is required to operate the CLI. The tests and measurement harness use Python.

@@ -1,0 +1,18 @@
+<!doctype html><meta charset=utf-8><title>Orbit • Checkout</title>
+<style>
+*{box-sizing:border-box}body{background:#fff9ef;color:#1c1321;font:20px 'DejaVu Sans';margin:0;padding:32px;width:480px}
+header,section,footer,form{display:flex;align-items:center;justify-content:space-between}
+header{font-size:15px;letter-spacing:2px}b{font-size:24px;letter-spacing:-1px}
+section{border-block:1px solid #d7cbc4;padding:24px 0;margin:26px 0}i{background:repeating-radial-gradient(circle at 45% 85%,#ff463e 0 6px,#240c22 7px 12px);width:70px;height:84px;border-radius:6px}
+article{margin-right:auto;margin-left:16px}small{display:block;margin-top:6px;color:#695764}
+input,button{width:65%;font:bold 22px 'DejaVu Sans';background:white;padding:12px 15px;border:2px solid #392838;border-radius:8px}button{width:32%;background:#241626;color:white;cursor:pointer}
+p{font-size:19px;font-weight:bold;color:#006446;height:27px;margin:22px 0 14px}
+footer{font-weight:bold;font-size:25px;border-top:1px solid #d7cbc4;padding-top:18px}strong{font-size:38px}
+</style>
+<header><b>◉ Orbit</b> CHECKOUT</header>
+<section><i></i><article>Solar print<small>Limited edition</small></article>$100</section>
+<form><input aria-label="Code" placeholder="Promo code"><button>Apply</button></form>
+<p></p><footer>Total <strong>$100</strong></footer>
+<script>
+document.querySelector('form').onsubmit=e=>{e.preventDefault();if(document.querySelector('input').value==='SAVE20'){document.querySelector('p').textContent='SAVE20 applied   /   −$20';document.querySelector('strong').textContent='$80'}}
+</script>
