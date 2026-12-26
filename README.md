@@ -4,7 +4,7 @@ A browser CLI for agents written in Blood. Turn a page into a compact list of co
 
 [![Watch the Retina demo](docs/demo.gif)](https://raw.githubusercontent.com/isaacadams/retina/main/docs/demo.mp4)
 
-[Watch with sound · 18 seconds · 1080p](https://raw.githubusercontent.com/isaacadams/retina/main/docs/demo.mp4) · [Run the browser demo](examples/marrow/)
+[Watch with sound · 24 seconds · 1080p](https://raw.githubusercontent.com/isaacadams/retina/main/docs/demo.mp4) · [Made with Bloodshot](docs/bloodshot/) · [Transcript](docs/demo.vtt) · [Benchmark results](benchmarks/ENFORCEMENT.md)
 
 ## Try it on Linux
 

@@ -1,0 +1,25 @@
+WEBVTT
+
+00:00.000 --> 00:04.000
+A 900 kg load and an 800 kg van.
+A warning alone can't prevent a click.
+
+00:04.000 --> 00:08.000
+Retina blocks the smaller van and flags
+the unknown capacity for review.
+
+00:08.000 --> 00:12.000
+The first click is blocked.
+The 950 kg van is eligible.
+
+00:12.000 --> 00:16.000
+Retina got 43 of 60 steps right on 5,840
+tokens. Scoped agent-browser got 38 on 7,030.
+
+00:16.000 --> 00:20.000
+Delta got 34 on 14,270 tokens. Retina finished
+2 of 12 tasks. Both agent-browser runs finished 0.
+
+00:20.000 --> 00:24.000
+Retina · Built with Blood
+github.com/isaacadams/retina
